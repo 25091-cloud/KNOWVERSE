@@ -1,0 +1,34 @@
+# Unity
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Bb]uild/
+/[Bb]uilds/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Mm]emoryCaptures/
+/[Rr]ecordings/
+*.csproj
+*.unityproj
+*.sln
+*.suo
+*.user
+*.pidb
+*.booproj
+*.apk
+*.aab
+.vs/
+.idea/
+.DS_Store
+sysinfo.txt
+crashlytics-buildid.txt
+# Tools build output
+Tools/**/bin/
+Tools/**/obj/
+Tools/**/node_modules/
+Tools/WorldPreview/out/
+# Supabase local
+Backend/supabase/.branches/
+Backend/supabase/.temp/
+Backend/supabase/.env
+*.local.json
