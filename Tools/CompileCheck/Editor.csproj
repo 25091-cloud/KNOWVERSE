@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Compile-only check of Assets/Editor against UnityEditor/UnityEngine reference assemblies (NuGet Unity3D.SDK 2021.1).
+    Those references predate Unity 2021.2, so calls using NamedBuildTarget overloads are reported as CS1503/CS0234
+    and listed as expected in Tools/CompileCheck/README.md; every other error is real.
+    Usage: dotnet build Tools/CompileCheck/Editor.csproj
+  -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <DefineConstants>UNITY_EDITOR;UNITY_2021_1_OR_NEWER;$(ExtraDefines)</DefineConstants>
+    <AssemblyName>Knowverse.Editor.Check</AssemblyName>
+    <BaseIntermediateOutputPath>obj/editor/</BaseIntermediateOutputPath>
+    <OutputPath>bin/editor/</OutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Assets/Editor/**/*.cs" />
+    <Compile Include="../../Assets/Scripts/Core/**/*.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Unity3D.SDK" Version="2021.1.14.1" />
+  </ItemGroup>
+</Project>

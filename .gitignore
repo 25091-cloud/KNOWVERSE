@@ -9,6 +9,8 @@
 /[Mm]emoryCaptures/
 /[Rr]ecordings/
 *.csproj
+# ...but keep the standalone verification projects under Tools/
+!Tools/**/*.csproj
 *.unityproj
 *.sln
 *.suo

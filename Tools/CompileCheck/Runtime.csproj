@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Compile-only check of Assets/Scripts against real UnityEngine reference assemblies (NuGet).
+    Package-specific code (Input System, Cinemachine 3, URP) is behind KNOWVERSE_* defines that Unity sets
+    through asmdef versionDefines; those files are verified against the package sources instead.
+    Usage: dotnet build Tools/CompileCheck/Runtime.csproj
+  -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <DefineConstants>UNITY_2021_3_OR_NEWER;UNITY_ANDROID;ENABLE_LEGACY_INPUT_MANAGER;$(ExtraDefines)</DefineConstants>
+    <NoWarn>CS0649;CS0414;CS0169</NoWarn>
+    <AssemblyName>Knowverse.Runtime.Check</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Assets/Scripts/**/*.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="UnityEngine.Modules" Version="2021.3.33" />
+    <PackageReference Include="Unity3D.UnityEngine.UI" Version="2020.3.21" />
+  </ItemGroup>
+</Project>
