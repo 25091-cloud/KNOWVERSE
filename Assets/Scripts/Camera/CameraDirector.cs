@@ -131,7 +131,6 @@ namespace Knowverse.Cameras
             d[Layers.Medium] = QualityManager.MediumCull;
             d[Layers.Detail] = QualityManager.DetailCull;
             Camera.layerCullDistances = d;
-            Camera.layerCullSpherical = true;
             Camera.cullingMask = ~(1 << Layers.Preview) | (Mode == CameraMode.Preview ? 1 << Layers.Preview : 0);
             UrpBridge.ConfigureCamera(Camera, QualityManager.Shadows);
 #if KNOWVERSE_CINEMACHINE3
