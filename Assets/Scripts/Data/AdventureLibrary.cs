@@ -20,12 +20,39 @@ namespace Knowverse.Data
     {
         public const string StarterId = "00000000-0000-4000-8000-000000000001";
         private readonly string _dir;
+        private readonly string _tombstonePath;
         private readonly Dictionary<string, Adventure> _cache = new Dictionary<string, Adventure>();
+        private readonly HashSet<string> _tombstones = new HashSet<string>();
 
         public AdventureLibrary()
         {
             _dir = Path.Combine(Application.persistentDataPath, "adventures");
             Directory.CreateDirectory(_dir);
+            _tombstonePath = Path.Combine(_dir, "deleted.txt");
+            try
+            {
+                if (File.Exists(_tombstonePath))
+                    foreach (var line in File.ReadAllLines(_tombstonePath))
+                        if (!string.IsNullOrWhiteSpace(line)) _tombstones.Add(line.Trim());
+            }
+            catch (Exception e) { Debug.LogWarning("[Knowverse] Could not read deleted adventure list: " + e.Message); }
+        }
+
+        /// <summary>Adventures deleted on this device whose deletion has not reached the server yet.</summary>
+        public IReadOnlyCollection<string> PendingDeletes => _tombstones;
+
+        public bool IsDeleted(string id) => _tombstones.Contains(id);
+
+        /// <summary>Called by CloudSync once the server copy is gone.</summary>
+        public void ConfirmDeleted(string id)
+        {
+            if (_tombstones.Remove(id)) SaveTombstones();
+        }
+
+        private void SaveTombstones()
+        {
+            try { File.WriteAllLines(_tombstonePath, _tombstones); }
+            catch (Exception e) { Debug.LogWarning("[Knowverse] Could not save deleted adventure list: " + e.Message); }
         }
 
         public Adventure Starter
@@ -72,6 +99,7 @@ namespace Knowverse.Data
         {
             if (adv == null || string.IsNullOrEmpty(adv.Id)) throw new ArgumentException("Adventure needs an id");
             if (adv.Id == StarterId) return;
+            if (_tombstones.Remove(adv.Id)) SaveTombstones();
             File.WriteAllText(PathFor(adv.Id), AdventureCodec.ToJson(adv));
             _cache[adv.Id] = adv;
         }
@@ -81,6 +109,8 @@ namespace Knowverse.Data
             if (id == StarterId) return;
             _cache.Remove(id);
             try { File.Delete(PathFor(id)); } catch (Exception e) { Debug.LogWarning(e.Message); }
+            // Remember the deletion so the next sync removes the cloud copy instead of downloading it again.
+            if (_tombstones.Add(id)) SaveTombstones();
         }
 
         public bool Contains(string id) => id == StarterId || _cache.ContainsKey(id) || File.Exists(PathFor(id));

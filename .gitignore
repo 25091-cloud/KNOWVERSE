@@ -33,4 +33,7 @@ Tools/WorldPreview/out/
 Backend/supabase/.branches/
 Backend/supabase/.temp/
 Backend/supabase/.env
+Backend/supabase/functions/.env
+**/.env.local
+**/deno.lock
 *.local.json

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Knowverse.Core.Data;
@@ -73,9 +74,12 @@ namespace Knowverse.Backend
                 var p = save.PendingSubmissions[0];
                 var answers = JsonValue.NewArray();
                 foreach (var a in p.Answers) answers.Add(JsonValue.From(a));
-                var r = await _client.Rpc("submit_mission_result", JsonValue.NewObject()
+                var body = JsonValue.NewObject()
                     .Set("p_attempt_id", p.Id).Set("p_adventure_id", p.AdventureId)
-                    .Set("p_mission_key", p.MissionKey).Set("p_answers", answers), ct);
+                    .Set("p_mission_key", p.MissionKey).Set("p_answers", answers);
+                // When the mission was actually played (offline play syncs later); the server clamps it to the last 7 days.
+                if (!string.IsNullOrEmpty(p.CreatedAtUtc)) body.Set("p_played_at", p.CreatedAtUtc);
+                var r = await _client.Rpc("submit_mission_result", body, ct);
                 if (r.Ok || IsPermanent(r))
                 {
                     if (!r.Ok) Debug.LogWarning($"[Knowverse] Server rejected result {p.MissionKey}: {r.Describe()}");
@@ -114,7 +118,15 @@ namespace Knowverse.Backend
             if (state.Ok) changed |= Merge(save, state.Json);
             else LastError = state.Describe();
 
-            // 6. Make sure every adventure the account owns is cached locally (for offline play).
+            // 6. Adventures deleted on this device: delete the cloud copy (RLS lets owners delete their own).
+            foreach (var id in new List<string>(_library.PendingDeletes))
+            {
+                var r = await _client.Rest("DELETE", "adventures?id=eq." + Uri.EscapeDataString(id), null, ct, "return=minimal");
+                if (r.Ok || IsPermanent(r)) _library.ConfirmDeleted(id);
+                else break;
+            }
+
+            // 7. Make sure every adventure the account owns is cached locally (for offline play).
             changed |= await DownloadAdventures(ct);
 
             LastSyncUtc = DateTime.UtcNow;
@@ -177,7 +189,7 @@ namespace Knowverse.Backend
             foreach (var row in list.Json.Items)
             {
                 string id = row["id"].AsString();
-                if (string.IsNullOrEmpty(id) || _library.Contains(id)) continue;
+                if (string.IsNullOrEmpty(id) || _library.Contains(id) || _library.IsDeleted(id)) continue;
                 var adv = await FetchAdventure(id, ct);
                 if (adv != null) { _library.Store(adv); changed = true; }
             }

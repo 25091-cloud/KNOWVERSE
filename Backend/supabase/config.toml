@@ -1,0 +1,12 @@
+# Supabase CLI configuration for KNOWVERSE (only the settings that differ from the CLI defaults).
+# Hosted project settings (anonymous sign-ins, secrets) are set in the Dashboard; see Documentation/SETUP.md.
+project_id = "knowverse"
+
+[auth]
+# The game offers "Play as guest", which uses anonymous sign-ins.
+enable_anonymous_sign_ins = true
+
+[functions.generate-adventure]
+# The function checks the player's access token itself (auth.getUser), which also works with the
+# new publishable/secret API keys that the platform's built-in JWT check does not understand.
+verify_jwt = false
