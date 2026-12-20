@@ -398,6 +398,42 @@ namespace Knowverse.UI
                 default: c = UITheme.Accent; icon = Icon.Sparkle; break;
             }
             if (kind == ToastKind.Error) AudioManager.Instance?.PlayUi(Sfx.Error, 0.6f);
+            var toast = RentToast();
+            var rt = toast.Rect;
+            toast.Icon.sprite = UISprites.Get(icon);
+            toast.Icon.color = c;
+            toast.Label.text = text;
+            toast.Group.alpha = 0;
+            rt.anchoredPosition = new Vector2(0, 230);
+            rt.SetAsLastSibling();
+            float life = Mathf.Clamp(1.8f + text.Length * 0.03f, 2.2f, 5f);
+            for (float a = 0; a < 1; a += Time.unscaledDeltaTime / 0.2f) { toast.Group.alpha = a; rt.anchoredPosition = new Vector2(0, 230 + a * 20); yield return null; }
+            toast.Group.alpha = 1;
+            yield return new WaitForSecondsRealtime(life);
+            for (float a = 1; a > 0; a -= Time.unscaledDeltaTime / 0.3f) { toast.Group.alpha = a; yield return null; }
+            ReturnToast(toast);
+        }
+
+        // Toasts are the most frequently created UI element (one per reward), so their panels are pooled.
+        private sealed class ToastView
+        {
+            public RectTransform Rect;
+            public Image Icon;
+            public Text Label;
+            public CanvasGroup Group;
+        }
+
+        private readonly Stack<ToastView> _toastPool = new Stack<ToastView>();
+
+        private ToastView RentToast()
+        {
+            while (_toastPool.Count > 0)
+            {
+                var pooled = _toastPool.Pop();
+                if (pooled.Rect == null) continue; // destroyed with the layer
+                pooled.Rect.gameObject.SetActive(true);
+                return pooled;
+            }
             var panel = UIFactory.Panel(_toastLayer, new Color(0.05f, 0.06f, 0.13f, 0.92f), "Toast", false, false);
             var rt = panel.rectTransform;
             rt.Anchor(new Vector2(0.5f, 0f), new Vector2(1000, 0), new Vector2(0, 250), new Vector2(0.5f, 0f));
@@ -405,16 +441,22 @@ namespace Knowverse.UI
             row.padding = new RectOffset(28, 32, 18, 18); row.spacing = 18; row.childAlignment = TextAnchor.MiddleLeft;
             row.childControlHeight = true; row.childControlWidth = true; row.childForceExpandWidth = false;
             panel.FitHeight();
-            UIFactory.IconImage(rt, icon, c, 48).Layout(preferredWidth: 48, preferredHeight: 48);
-            UIFactory.Text(rt, text, UITheme.SmallSize, UITheme.Text, TextAnchor.MiddleLeft).Layout(flexibleWidth: 1, preferredWidth: 860);
-            var group = panel.gameObject.AddComponent<CanvasGroup>();
-            group.blocksRaycasts = false;
-            float life = Mathf.Clamp(1.8f + text.Length * 0.03f, 2.2f, 5f);
-            for (float a = 0; a < 1; a += Time.unscaledDeltaTime / 0.2f) { group.alpha = a; rt.anchoredPosition = new Vector2(0, 230 + a * 20); yield return null; }
-            group.alpha = 1;
-            yield return new WaitForSecondsRealtime(life);
-            for (float a = 1; a > 0; a -= Time.unscaledDeltaTime / 0.3f) { group.alpha = a; yield return null; }
-            Destroy(panel.gameObject);
+            var view = new ToastView { Rect = rt };
+            view.Icon = UIFactory.IconImage(rt, Icon.Sparkle, UITheme.Accent, 48);
+            view.Icon.Layout(preferredWidth: 48, preferredHeight: 48);
+            view.Label = UIFactory.Text(rt, "", UITheme.SmallSize, UITheme.Text, TextAnchor.MiddleLeft);
+            view.Label.Layout(flexibleWidth: 1, preferredWidth: 860);
+            view.Group = panel.gameObject.AddComponent<CanvasGroup>();
+            view.Group.blocksRaycasts = false;
+            return view;
+        }
+
+        private void ReturnToast(ToastView toast)
+        {
+            if (toast.Rect == null) return;
+            toast.Rect.gameObject.SetActive(false);
+            if (_toastPool.Count < 4) _toastPool.Push(toast);
+            else Destroy(toast.Rect.gameObject);
         }
     }
 

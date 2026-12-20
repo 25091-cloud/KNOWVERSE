@@ -1,0 +1,186 @@
+# KNOWVERSE setup
+
+This guide takes you from a fresh computer to the game running on an Android phone, with AI adventures
+working. Steps marked **(once)** only need doing one time.
+
+| Part | What you need | Time |
+|---|---|---|
+| 1. Unity | Unity Hub + a Unity 6 editor with Android Build Support | 30-60 min (download) |
+| 2. Open the project | This repository | 5 min (+ first import) |
+| 3. Backend | A Supabase project (already set up for the main project) | 5 min |
+| 4. AI key | An Anthropic (Claude) API key with credit | 5 min |
+| 5. Build | An Android phone with USB debugging, or just the APK file | 10 min |
+
+The game is playable **without** steps 3-4: the starter adventure, the world, quests, XP and saving all work
+offline. Steps 3-4 add accounts, cloud saves and "Create my adventure".
+
+---
+
+## 1. Install Unity (once)
+
+1. Install **Unity Hub** from <https://unity.com/download>.
+2. In Unity Hub open **Installs → Install Editor** and pick a **Unity 6 LTS** release.
+   The project was created with `6000.0.23f1`; newer Unity 6 releases (for example 6000.7.x) also work and
+   upgrade the project when it is first opened.
+3. On the modules page tick:
+   - **Android Build Support**
+   - **OpenJDK** (under Android Build Support)
+   - **Android SDK & NDK Tools** (under Android Build Support)
+
+   Web Build Support and Documentation are not needed.
+
+Already installed the editor without Android? In Unity Hub: **Installs → (your editor) → gear icon → Add
+modules →** tick the three Android items above **→ Install**.
+
+## 2. Open the project
+
+1. Get the code: on GitHub press **Code → Download ZIP** and unzip it, or `git clone` the repository.
+2. Unity Hub → **Projects → Add → Add project from disk** → select the folder that contains `Assets/`,
+   `Packages/` and `ProjectSettings/`.
+3. Open it with your Unity 6 editor. If Unity asks to upgrade the project to your editor version, accept.
+4. The first import takes several minutes. Then the **automatic setup** runs once and shows its report in the
+   Console (`KNOWVERSE project setup complete`). It:
+   - creates the main scene `Assets/Scenes/Main.unity` and adds it to the build settings,
+   - creates the URP pipeline asset and the game materials,
+   - sets Android player settings (IL2CPP, ARM64, landscape, internet permission, app id `com.knowverse.game`),
+   - switches input handling to the Input System (**restart Unity if the report asks you to**),
+   - checks `Assets/Resources/Knowverse/KnowverseConfig.json`.
+
+   You can run it again at any time from the menu **Knowverse → Setup Project**.
+5. Open **Knowverse → Open Main Scene** and press **Play**. The scene is almost empty on purpose: the world,
+   characters and UI are generated at runtime.
+
+Editor controls: **WASD / arrows** move, **mouse drag (right button)** looks, **Space** jumps, **Shift**
+sprints, **E or F** interacts, **M** opens the map, **Esc / P** pauses. A gamepad also works.
+
+If the Console shows red errors after opening, take a screenshot of the **first** red error; it is usually the
+cause of the others.
+
+## 3. Backend (Supabase)
+
+### 3a. The main project is already configured
+
+The Supabase project `ccczjrpopdijadzxucic` already has the database schema, security rules, game functions,
+the starter adventure and the `generate-adventure` function deployed. The game's connection settings are in
+`Assets/Resources/Knowverse/KnowverseConfig.json`:
+
+```json
+{
+  "supabaseUrl": "https://ccczjrpopdijadzxucic.supabase.co",
+  "supabaseAnonKey": "sb_publishable_…",
+  "generateFunction": "generate-adventure",
+  "allowAnonymousAuth": true,
+  "generationConcurrency": 2
+}
+```
+
+The `sb_publishable_…` key is **meant to be public** (it only allows what the row-level security rules
+allow). Never put a `sb_secret_…` key, a `service_role` key or the Claude key in this file.
+
+Two dashboard switches remain:
+
+1. **Guest play** - Dashboard → **Authentication → Sign In / Providers** → turn on
+   **Allow anonymous sign-ins** → **Save**. Without it, "Play as guest" shows
+   "Guest accounts are disabled on this server" and players must sign up with email.
+2. **Email sign-up (optional)** - by default Supabase sends a confirmation email. The game tells the player to
+   confirm and then sign in. To skip confirmation while testing: **Authentication → Sign In / Providers →
+   Email → Confirm email** off.
+
+### 3b. Setting up a different Supabase project (for forks)
+
+Install the Supabase CLI (<https://supabase.com/docs/guides/local-development/cli/getting-started>), then from
+`Backend/`:
+
+```bash
+supabase login
+```
+
+```bash
+supabase link --project-ref YOUR_PROJECT_REF
+```
+
+```bash
+supabase db push
+```
+
+```bash
+supabase functions deploy generate-adventure --no-verify-jwt
+```
+
+`--no-verify-jwt` is required: the function checks the player's token itself (this also works with the new
+publishable keys, which the platform's JWT check rejects). Then enable anonymous sign-ins as in 3a and put
+your project URL and **publishable** key in `KnowverseConfig.json` (menu **Knowverse → Select Backend
+Config**).
+
+## 4. The Claude API key (enables "Create my adventure")
+
+The key is stored **only** on the Supabase server, as an Edge Function secret. It is never in the game, the
+APK, the repository or the database.
+
+1. Go to <https://platform.claude.com> and sign in.
+2. **Billing**: add credit to the account (API usage is pay-as-you-go and is separate from a claude.ai
+   subscription).
+3. **API Keys → Create Key** → copy it. A Claude API key always starts with **`sk-ant-`**.
+   Keys from Google Cloud, OpenAI or other services (for example ones starting with `AQ.` or `AIza`) will not
+   work.
+4. Supabase dashboard → left sidebar **Edge Functions** → **Secrets** tab
+   (<https://supabase.com/dashboard/project/ccczjrpopdijadzxucic/functions/secrets>) → **Add new secret**:
+   - Name: `ANTHROPIC_API_KEY`
+   - Value: the `sk-ant-…` key
+   - **Save**
+
+   Do **not** use *Project Settings → API Keys → New secret key*: that page creates Supabase keys, not a place
+   to store other services' keys.
+
+   Command-line alternative:
+
+   ```bash
+   supabase secrets set ANTHROPIC_API_KEY=sk-ant-... --project-ref ccczjrpopdijadzxucic
+   ```
+
+The function picks the secret up on its next call; no redeploy is needed. If the key is missing or rejected,
+the game shows "The server's AI key is not configured yet" and the failed attempt does **not** use up the player's daily quota.
+
+Optional function settings (same Secrets page):
+
+| Name | Default | Meaning |
+|---|---|---|
+| `KV_DAILY_GENERATION_LIMIT` | `5` | Adventures one player may create per 24 hours |
+| `KV_CLAUDE_EFFORT` | `medium` | `low` is faster and cheaper, `high` is more thorough |
+| `KV_FUNCTION_BUDGET_MS` | `135000` | Time budget per call; the free plan stops a call at 150 s |
+
+**Cost (estimate, not measured):** a 5-level adventure with 2 missions per level makes about 16 Claude calls
+and costs roughly US$1-1.50 with Claude Opus 5.5 at medium effort. Check real usage in the Claude Console
+after your first adventures.
+
+## 5. Build the Android APK
+
+1. Menu **Knowverse → Build Android APK**. It runs the setup check, switches the platform to Android and
+   writes `Builds/Android/Knowverse.apk`, then opens the folder.
+   **Knowverse → Build Android APK (Development)** builds a debuggable version with the developer options
+   (including the offline mock generator).
+2. Install on the phone:
+   - copy the APK to the phone and open it (allow "install unknown apps"), or
+   - with USB debugging on: `adb install -r Builds/Android/Knowverse.apk`, or
+   - use Unity's **File → Build Profiles → Android → Build And Run** with the phone connected.
+
+Command-line build (CI):
+
+```bash
+Unity -batchmode -quit -projectPath . -executeMethod Knowverse.EditorTools.KnowverseBuild.BuildAndroidCli -apkPath Builds/Android/Knowverse.apk
+```
+
+Requirements: a 64-bit (ARM64) Android phone that Unity 6 supports. The build is ARM64-only to keep the APK small.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| "Android Build Support is not installed" | Add the Android modules in Unity Hub (step 1) and restart Unity |
+| Pink/magenta objects | Run **Knowverse → Setup Project** (assigns the URP pipeline); restart Unity |
+| Keyboard does nothing in Play mode | The setup changed the input backend: restart Unity |
+| "Guest accounts are disabled" | Enable anonymous sign-ins (step 3a) |
+| "The server's AI key is not configured yet" | Add the `ANTHROPIC_API_KEY` secret (step 4); check it starts with `sk-ant-` and the account has credit |
+| "You've reached today's adventure creation limit" | Wait 24 h or raise `KV_DAILY_GENERATION_LIMIT` |
+| Generation fails repeatedly | Dashboard → Edge Functions → generate-adventure → **Logs** shows the reason |
+| Arabic shows as boxes | The device has no Arabic system font: add one (see ARCHITECTURE.md → Text and Arabic) |
