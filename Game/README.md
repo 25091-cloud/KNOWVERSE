@@ -95,6 +95,17 @@ This runs 15 end-to-end tests. They play the real game in Chromium with a mocked
 
 Screenshots go to `e2e/screenshots/`. To run one test by name, use `node e2e/run.mjs "AI creator"`.
 
+A separate **live test** plays against the real Supabase project with no mocks. It creates one guest
+account, plays a mission that the server scores, and checks that the server totals match the game.
+Add `-- --ai` to also generate a small AI adventure. That step uses AI quota.
+
+```bash
+npm run e2e:live -- --ai
+```
+
+It prints the id of the guest account it created, so you can delete it in the Supabase dashboard
+(Authentication → Users).
+
 ## 3. Build the Android app
 
 You need **Android Studio** (it includes the Android SDK and Java 21).
@@ -185,23 +196,22 @@ through the world from preset viewpoints. Open `tools/char.html` to preview the 
 
 **Verified in this environment:**
 
-- type checking
-- the production build
+- type checking and the production build
 - 54/54 unit tests
-- 15/15 end-to-end tests in Chromium with WebGL (software rendering), including a full playthrough and the
-  touch controls on a phone-sized screen
-- the backend functions were tested live on the Supabase project earlier (the Unity phase), including a real
-  AI generation with Gemini
+- 15/15 end-to-end tests in Chromium with WebGL (software rendering), including a full playthrough of all 15
+  missions and the touch controls on a phone-sized screen
+- **the live backend:** the real game against the real Supabase project. Guest sign-in works. The server scores
+  the mission and its XP and coins match the game exactly. The profile syncs. A real AI adventure was generated
+  by Gemini through the Edge Function in 18 seconds and loaded into the world.
+- **the Android build:** `./gradlew assembleDebug` succeeds with Android SDK 36. The APK (6.8 MB,
+  `app.knowverse.game`) is set to landscape and requires OpenGL ES 3. It contains the whole game.
 
 **Not verified yet:**
 
-- **Running on a real Android phone.** The Android project is generated and configured, but this build
-  environment has no Android SDK, so the APK has not been compiled here yet. Performance on real phones is
-  not measured either. The game picks a low, medium or high quality tier for the device and lowers its
-  resolution automatically when the frame rate drops.
-- **The live Supabase connection from this game.** This build environment cannot reach the Supabase host, so
-  the end-to-end tests use a mock that copies the real API. The calls are the same ones the Unity version used
-  against the live project.
+- **Running on a real Android phone.** The APK builds, but this environment cannot run an Android emulator,
+  so nobody has opened it on a device yet. Performance on real phones is not measured either. The game picks
+  a low, medium or high quality tier for the device and lowers its resolution automatically when the frame
+  rate drops.
 
 ## 7. Assets
 
