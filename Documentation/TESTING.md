@@ -5,8 +5,8 @@
 | Suite | What it covers | Needs |
 |---|---|---|
 | Core C# tests (69) | Adventure parsing and validation, request rules, XP/level/coin rules, unlock logic, replays, achievements, streaks, daily challenge, world layout and generation, starter adventure, Arabic shaping and reordering | .NET 8 **or** Unity |
-| Edge Function tests (26) | Request validation, auth, daily limit, the start/level/finalize flow, caching and idempotency, refusals, unsuitable subjects, malformed or cut-off replies, retries, timeouts, option shuffling, XP assignment | Deno 2 |
-| SQL tests | Every migration, row-level security per role, server grading, replay deltas, locked levels, reward idempotency, achievements, generation quota, starter adventure | PostgreSQL 15+ and Python 3 |
+| Edge Function tests (32) | Request validation, auth, daily limit, the start/level/finalize flow, caching and idempotency, refusals, unsuitable subjects, malformed or cut-off replies, retries, timeouts, option shuffling, XP assignment, the Gemini provider (request shape, model fallback, quota waits, bad keys), key lookup per request | Deno 2 |
+| SQL tests | Every migration, row-level security per role, server grading, replay deltas, locked levels, reward idempotency, achievements, generation quota, starter adventure, AI key access in Vault, the Edge Function's table privileges | PostgreSQL 15+ and Python 3 |
 | Compile checks | All runtime and editor scripts against Unity reference assemblies | .NET 8 |
 
 ### Run them
@@ -77,7 +77,7 @@ Start: run **Knowverse → Delete Local Save Data** for a first-run experience.
       achievements, streak.
 - [ ] Daily challenge can be claimed once per rotation.
 
-**AI World Creator** (needs the backend and `ANTHROPIC_API_KEY`)
+**AI World Creator** (needs the backend and an AI key; the main project has a Gemini key)
 
 - [ ] Fill the form → **CREATE MY ADVENTURE** → progress per level → preview with title, objectives and
       levels → Play.
@@ -103,4 +103,4 @@ Start: run **Knowverse → Delete Local Save Data** for a first-run experience.
 - Function logs: Supabase dashboard → Edge Functions → generate-adventure → Logs. Each failure logs the
   action, error code and reason (never the key).
 - Generation jobs: table `adventure_generations` (status, error, timestamps).
-- Claude usage and cost: <https://platform.claude.com> → Usage.
+- Gemini usage and quota: <https://aistudio.google.com> → Usage. Claude usage and cost: <https://platform.claude.com> → Usage.

@@ -14,7 +14,7 @@ editor. The AI writes learning content into fixed world systems; it never writes
 └───────────────┬───────────────────────────────────┬───────────────────┘
                 │ REST + RPC (row-level security)   │ Edge Function
                 ▼                                   ▼
-        Supabase Postgres + Auth          generate-adventure (Deno) ──► Claude API
+        Supabase Postgres + Auth          generate-adventure (Deno) ──► Gemini or Claude API
 ```
 
 ## Folders
@@ -120,7 +120,7 @@ Achievements, the learning streak (consecutive days with a passed mission) and l
 | Table | Purpose |
 |---|---|
 | `profiles` | Username, avatar (character), total XP, coins, level (created by a trigger on sign-up) |
-| `adventures` | Adventure JSON (`content`), owner, `is_public` (the starter adventure is public) |
+| `adventures` | Adventure JSON (`adventure_data`), owner, `is_public` (the starter adventure is public) |
 | `missions` | One row per mission or final challenge, with its questions |
 | `player_progress` | Best result per player and mission |
 | `achievements` | Unlocked achievements |
@@ -136,8 +136,8 @@ adventures and generation jobs is reserved for the Edge Function's service role.
 ## AI generation
 
 See [AI_SCHEMA.md](AI_SCHEMA.md). In short: three Edge Function actions (`start`, `level`, `finalize`),
-Claude structured JSON output, double validation (server and client), a daily per-player limit, and the
-Claude key kept only as a server secret.
+structured JSON output from Gemini or Claude, double validation (server and client), a daily per-player
+limit, and the AI key kept only on the server.
 
 ## Text and Arabic
 
@@ -175,7 +175,9 @@ Limitations:
 
 ## Security
 
-- The Claude API key is an Edge Function secret. It is never in the client, the repository or the database.
+- The AI key (Gemini or Claude) is kept only on the server: encrypted in Supabase Vault, where only the
+  service role can read it through `kv_ai_secret`, or as an Edge Function secret. It is never in the client
+  or the repository. The service role has only the table privileges the function needs (migration 0006).
 - The client only has the publishable key. Everything else is protected by row-level security and by the
   server-side grading functions.
 - The Edge Function verifies the player's token itself, rate-limits generation per player, treats the

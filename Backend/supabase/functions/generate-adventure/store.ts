@@ -34,6 +34,13 @@ export class SupabaseStore implements Store {
     });
   }
 
+  /** Reads an AI key from Supabase Vault through the service-only kv_ai_secret function (null if unset). */
+  async aiSecret(name: "anthropic_api_key" | "gemini_api_key"): Promise<string | null> {
+    const { data, error } = await this.db.rpc("kv_ai_secret", { p_name: name });
+    if (error) fail("kv_ai_secret", error);
+    return typeof data === "string" && data.trim() ? data.trim() : null;
+  }
+
   async userFromToken(token: string): Promise<string | null> {
     const { data, error } = await this.db.auth.getUser(token);
     if (error || !data?.user) return null;

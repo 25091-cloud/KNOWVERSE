@@ -10,7 +10,7 @@
 // that assembles, validates and stores the adventure. Progress is kept in the database, so a retried call
 // continues where the last one stopped and a level that is already written is not generated (or paid for) twice.
 
-import { AiError, type JsonGenerator } from "./claude.ts";
+import { AiError, type JsonGenerator } from "./ai.ts";
 import { missionPrompt, outlinePrompt } from "./prompts.ts";
 import { type Adventure, type GeneratedMission, type Level, type Mission, missionSchema, type Outline, outlineSchema } from "./schema.ts";
 import { buildMission, checkOutline, cleanText, type GenerationRequest, parseRequest, validateAdventure, ValidationError } from "./validate.ts";
@@ -48,8 +48,10 @@ export class RateLimitedError extends Error {}
 
 export interface HandlerDeps {
   store: Store;
-  /** null when ANTHROPIC_API_KEY is not set. */
-  generate: JsonGenerator | null;
+  /** The AI back end; null when no AI key is configured. Ignored when resolveGenerator is given. */
+  generate?: JsonGenerator | null;
+  /** Looks the back end up per request, so a key added while the function runs is picked up. */
+  resolveGenerator?: () => Promise<JsonGenerator | null>;
   dailyLimit: number;
   /** Time budget of one invocation in ms (the platform's wall-clock limit minus a safety margin). */
   budgetMs: number;
@@ -115,11 +117,12 @@ export function createHandler(deps: HandlerDeps): (req: Request) => Promise<Resp
     return userId;
   }
 
-  function requireGenerator(): JsonGenerator {
-    if (!deps.generate) {
-      throw new HttpError(424, "not_configured", "The server's AI key is not configured yet (ANTHROPIC_API_KEY secret).");
+  async function requireGenerator(): Promise<JsonGenerator> {
+    const generate = deps.resolveGenerator ? await deps.resolveGenerator() : deps.generate;
+    if (!generate) {
+      throw new HttpError(424, "not_configured", "The server's AI key is not configured yet (see Documentation/SETUP.md).");
     }
-    return deps.generate;
+    return generate;
   }
 
   async function loadGeneration(body: Record<string, unknown>, userId: string): Promise<GenerationRow> {
@@ -141,7 +144,7 @@ export function createHandler(deps: HandlerDeps): (req: Request) => Promise<Resp
       if (e instanceof ValidationError) throw new HttpError(400, "invalid_request", e.issues.join("\n"));
       throw e;
     }
-    const generate = requireGenerator();
+    const generate = await requireGenerator();
     let generationId: string;
     try {
       generationId = await deps.store.beginGeneration(userId, request, deps.dailyLimit);
@@ -244,7 +247,7 @@ export function createHandler(deps: HandlerDeps): (req: Request) => Promise<Resp
     const existing = await deps.store.getLevel(gen.id, levelIndex);
     if (existing) return json(200, { levelIndex, missions: existing.missions.length, cached: true });
 
-    const generate = requireGenerator();
+    const generate = await requireGenerator();
     const plan = outline.levels[levelIndex];
     const [finalChallenge, ...missions] = await Promise.all([
       writeMission(generate, gen, levelIndex, "final", 0, deadline),

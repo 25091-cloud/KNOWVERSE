@@ -8,7 +8,7 @@ working. Steps marked **(once)** only need doing one time.
 | 1. Unity | Unity Hub + a Unity 6 editor with Android Build Support | 30-60 min (download) |
 | 2. Open the project | This repository | 5 min (+ first import) |
 | 3. Backend | A Supabase project (already set up for the main project) | 5 min |
-| 4. AI key | An Anthropic (Claude) API key with credit | 5 min |
+| 4. AI key | A Google Gemini API key (free) or an Anthropic Claude key. **Done** for the main project | 5 min |
 | 5. Build | An Android phone with USB debugging, or just the APK file | 10 min |
 
 The game is playable **without** steps 3-4: the starter adventure, the world, quests, XP and saving all work
@@ -75,7 +75,7 @@ the starter adventure and the `generate-adventure` function deployed. The game's
 ```
 
 The `sb_publishable_…` key is **meant to be public** (it only allows what the row-level security rules
-allow). Never put a `sb_secret_…` key, a `service_role` key or the Claude key in this file.
+allow). Never put a `sb_secret_…` key, a `service_role` key or an AI key in this file.
 
 Two dashboard switches remain:
 
@@ -112,46 +112,94 @@ publishable keys, which the platform's JWT check rejects). Then enable anonymous
 your project URL and **publishable** key in `KnowverseConfig.json` (menu **Knowverse → Select Backend
 Config**).
 
-## 4. The Claude API key (enables "Create my adventure")
+## 4. The AI key (enables "Create my adventure")
 
-The key is stored **only** on the Supabase server, as an Edge Function secret. It is never in the game, the
-APK, the repository or the database.
+The function works with a **Google Gemini** key or an **Anthropic Claude** key. The key is stored **only**
+on the Supabase server. It is never in the game, the APK or the repository.
 
-1. Go to <https://platform.claude.com> and sign in.
-2. **Billing**: add credit to the account (API usage is pay-as-you-go and is separate from a claude.ai
-   subscription).
-3. **API Keys → Create Key** → copy it. A Claude API key always starts with **`sk-ant-`**.
-   Keys from Google Cloud, OpenAI or other services (for example ones starting with `AQ.` or `AIza`) will not
-   work.
-4. Supabase dashboard → left sidebar **Edge Functions** → **Secrets** tab
-   (<https://supabase.com/dashboard/project/ccczjrpopdijadzxucic/functions/secrets>) → **Add new secret**:
-   - Name: `ANTHROPIC_API_KEY`
-   - Value: the `sk-ant-…` key
-   - **Save**
+**Main project status:** a Gemini API key (free tier) is stored in Supabase Vault under the name
+`gemini_api_key`, and AI adventures work. You only need this section to replace that key or to switch to
+Claude.
 
-   Do **not** use *Project Settings → API Keys → New secret key*: that page creates Supabase keys, not a place
-   to store other services' keys.
+### Where the function looks for a key
 
-   Command-line alternative:
+| Provider | Edge Function secret | or Vault secret |
+|---|---|---|
+| Claude | `ANTHROPIC_API_KEY` | `anthropic_api_key` |
+| Gemini | `GEMINI_API_KEY` | `gemini_api_key` |
+
+An Edge Function secret wins over a Vault secret of the same provider. When both providers have a key,
+Claude is used, unless `KV_AI_PROVIDER` is set to `gemini`. Keys are re-read every few minutes, so adding
+or changing one needs no redeploy. Vault secrets are encrypted. Only the server's service role can read
+them, through the function `kv_ai_secret`. Players and anonymous users cannot.
+
+### 4a. Gemini (what the main project uses)
+
+1. Create a key at <https://aistudio.google.com/apikey> (**Create API key**). Gemini keys start with
+   `AIza` or `AQ.`.
+2. Store it in one of two ways:
+   - **Edge Function secret** (simplest): Supabase dashboard → **Edge Functions** → **Secrets**
+     (<https://supabase.com/dashboard/project/ccczjrpopdijadzxucic/functions/secrets>) → **Add new
+     secret**. Name `GEMINI_API_KEY`, value the key, **Save**.
+   - **Vault** (how the current key is stored): dashboard → **SQL Editor**. Replace the stored key with:
+
+     ```sql
+     select vault.update_secret((select id from vault.secrets where name = 'gemini_api_key'), 'PASTE_NEW_KEY');
+     ```
+
+     For a project that has no stored key yet:
+
+     ```sql
+     select vault.create_secret('PASTE_KEY', 'gemini_api_key', 'Gemini API key for generate-adventure');
+     ```
+
+The function tries `gemini-3.5-flash-lite` first. When Google answers "busy" or "quota exceeded", it falls
+back to `gemini-3.1-flash-lite`, then `gemini-flash-latest`. It goes through that list up to 3 times,
+waiting between rounds as long as Google asks. `KV_GEMINI_MODELS` changes the list (comma-separated, in
+order).
+
+About the free tier:
+
+- Google limits requests per minute and per day for each model. When the daily quota is used up, players
+  see "The AI service's daily free quota is used up. Please try again tomorrow." The quota resets once a
+  day. A failed attempt does not use up the player's own daily limit.
+- On the free tier, Google may use requests and answers to improve its products. Turn on billing for the
+  key's Google Cloud project to get the paid terms and higher limits. Requests contain only the subject,
+  levels, language and the player's optional notes.
+- In testing, a 2-level adventure was created on the live project in about a minute.
+
+### 4b. Claude (optional)
+
+1. Go to <https://platform.claude.com>, sign in and add credit under **Billing**. API usage is
+   pay-as-you-go and separate from a claude.ai subscription.
+2. **API Keys → Create Key**. A Claude API key always starts with **`sk-ant-`**.
+3. Add it as the Edge Function secret `ANTHROPIC_API_KEY` (same Secrets page as above), or run:
 
    ```bash
    supabase secrets set ANTHROPIC_API_KEY=sk-ant-... --project-ref ccczjrpopdijadzxucic
    ```
 
-The function picks the secret up on its next call; no redeploy is needed. If the key is missing or rejected,
-the game shows "The server's AI key is not configured yet" and the failed attempt does **not** use up the player's daily quota.
+Once a Claude key exists it takes over from Gemini (unless `KV_AI_PROVIDER=gemini`).
 
-Optional function settings (same Secrets page):
+Do **not** use *Project Settings → API Keys → New secret key* for either provider. That page creates
+Supabase keys; it is not a place to store other services' keys.
+
+If no key is found or the provider rejects it, the game shows "The server's AI key is not configured yet"
+(or "is missing or invalid"). The failed attempt does **not** use up the player's daily limit.
+
+### Optional function settings (same Secrets page)
 
 | Name | Default | Meaning |
 |---|---|---|
 | `KV_DAILY_GENERATION_LIMIT` | `5` | Adventures one player may create per 24 hours |
-| `KV_CLAUDE_EFFORT` | `medium` | `low` is faster and cheaper, `high` is more thorough |
+| `KV_AI_PROVIDER` | automatic | `gemini` or `claude` to force one provider when both have a key |
+| `KV_GEMINI_MODELS` | see 4a | Gemini models to try, in order, comma-separated |
+| `KV_CLAUDE_EFFORT` | `medium` | Claude only: `low` is faster and cheaper, `high` is more thorough |
 | `KV_FUNCTION_BUDGET_MS` | `135000` | Time budget per call; the free plan stops a call at 150 s |
 
-**Cost (estimate, not measured):** a 5-level adventure with 2 missions per level makes about 16 Claude calls
-and costs roughly US$1-1.50 with Claude Opus 5.5 at medium effort. Check real usage in the Claude Console
-after your first adventures.
+**Cost:** Gemini on the free tier costs nothing within Google's quota. With Claude (estimate, not measured),
+a 5-level adventure with 2 missions per level makes about 16 AI calls and costs roughly US$1-1.50 with
+Claude Opus 5.5 at medium effort. Check real usage in the Claude Console after your first adventures.
 
 ## 5. Build the Android APK
 
@@ -180,7 +228,8 @@ Requirements: a 64-bit (ARM64) Android phone that Unity 6 supports. The build is
 | Pink/magenta objects | Run **Knowverse → Setup Project** (assigns the URP pipeline); restart Unity |
 | Keyboard does nothing in Play mode | The setup changed the input backend: restart Unity |
 | "Guest accounts are disabled" | Enable anonymous sign-ins (step 3a) |
-| "The server's AI key is not configured yet" | Add the `ANTHROPIC_API_KEY` secret (step 4); check it starts with `sk-ant-` and the account has credit |
+| "The server's AI key is not configured yet" / "missing or invalid" | Store a key (step 4). Gemini: check it was copied completely. Claude: check it starts with `sk-ant-` and the account has credit |
+| "The AI service is busy" / "daily free quota is used up" | Gemini free-tier limits: wait a minute, or until tomorrow for the daily quota. Turn on billing in Google Cloud for higher limits |
 | "You've reached today's adventure creation limit" | Wait 24 h or raise `KV_DAILY_GENERATION_LIMIT` |
 | Generation fails repeatedly | Dashboard → Edge Functions → generate-adventure → **Logs** shows the reason |
 | Arabic shows as boxes | The device has no Arabic system font: add one (see ARCHITECTURE.md → Text and Arabic) |

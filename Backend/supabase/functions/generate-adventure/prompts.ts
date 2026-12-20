@@ -109,7 +109,7 @@ Setting: ${region.name}.`;
 
 Write the level's final challenge ${JSON.stringify(g.title)}, given by ${g.guardianName}, ${g.guardianRole}.
 It tests everything in this level: ${level.missions.map((m) => m.focus).join("; ")}.
-Write exactly ${input.questionCount} questions; difficulty: ${difficultyGuide(req, levelIndex, true)}. Use new questions, not repeats of the missions.
+Write exactly ${input.questionCount} questions; difficulty: ${difficultyGuide(req, levelIndex, true)}. The missions already ask the basic "what is X called" and definition questions, so do not ask those again in any wording. Final questions should apply or connect the ideas: compare two concepts, predict what happens in a situation, pick the cause of an effect, or spot the wrong statement.
 Include a one-sentence mission description and the guardian's lines: a greeting, the offer that introduces the challenge, and what they say when the player passes.`;
   }
 

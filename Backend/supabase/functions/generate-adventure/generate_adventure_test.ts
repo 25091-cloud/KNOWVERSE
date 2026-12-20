@@ -2,7 +2,9 @@
 // Run: deno test --allow-env generate_adventure_test.ts   (from this folder)
 
 import Anthropic from "@anthropic-ai/sdk";
+import { ApiError } from "@google/genai";
 import { AiError, createClaudeGenerator, type JsonRequest, mapError, MODEL, parseReply } from "./claude.ts";
+import { classifyGeminiError, createGeminiGenerator, GEMINI_MODELS, type GeminiReply, parseGeminiReply, retryDelayMs } from "./gemini.ts";
 import { createHandler, type GenerationRow, RateLimitedError, type Store } from "./handler.ts";
 import { missionPrompt, outlinePrompt, regionOfLevel } from "./prompts.ts";
 import type { Adventure, GeneratedMission, Level, Outline } from "./schema.ts";
@@ -567,6 +569,118 @@ Deno.test("createClaudeGenerator sends the documented request and parses the rep
   } catch (e) {
     eq((e as AiError).code, "ai_unavailable");
   }
+});
+
+// ---------------------------------------------------------------- gemini.ts
+
+function fakeGemini(script: Array<(model: string) => GeminiReply | Error>) {
+  const calls: Array<{ model: string; config: Record<string, unknown>; contents: unknown }> = [];
+  let i = 0;
+  const client = {
+    models: {
+      generateContent(params: Record<string, unknown>) {
+        const model = params.model as string;
+        calls.push({ model, config: params.config as Record<string, unknown>, contents: params.contents });
+        const step = script[Math.min(i++, script.length - 1)](model);
+        return step instanceof Error ? Promise.reject(step) : Promise.resolve(step);
+      },
+    },
+  };
+  const sleeps: number[] = [];
+  const logs: string[] = [];
+  const generate = createGeminiGenerator({
+    apiKey: "test", client, log: (m) => logs.push(m),
+    sleep: (ms) => { sleeps.push(ms); return Promise.resolve(); },
+  });
+  return { generate, calls, sleeps, logs };
+}
+
+const geminiReq = (): JsonRequest => ({ label: "L1-M1", prompt: "write it", schema: { type: "object" }, maxTokens: 999, signal: new AbortController().signal });
+const okReply = (text = '{"ok":true}'): GeminiReply => ({ text, candidates: [{ finishReason: "STOP" }] });
+
+Deno.test("Gemini generator sends schema, system prompt and limits, and parses JSON", async () => {
+  const f = fakeGemini([() => okReply()]);
+  eq(await f.generate(geminiReq()), { ok: true });
+  eq(f.calls.length, 1);
+  eq(f.calls[0].model, GEMINI_MODELS[0]);
+  eq(f.calls[0].contents, "write it");
+  const c = f.calls[0].config;
+  eq([c.responseMimeType, c.responseJsonSchema, c.maxOutputTokens], ["application/json", { type: "object" }, 999]);
+  assert(typeof c.systemInstruction === "string" && (c.systemInstruction as string).includes("KNOWVERSE"));
+  assert(c.abortSignal instanceof AbortSignal);
+});
+
+Deno.test("Gemini generator falls back to the next model on overload and rate limits", async () => {
+  const f = fakeGemini([
+    () => new ApiError({ status: 503, message: '{"error":{"code":503,"message":"high demand","status":"UNAVAILABLE"}}' }),
+    () => new ApiError({ status: 429, message: '{"error":{"code":429,"details":[{"retryDelay":"7s"}]}}' }),
+    () => okReply('{"from":"third"}'),
+  ]);
+  eq(await f.generate(geminiReq()), { from: "third" });
+  eq(f.calls.map((c) => c.model), GEMINI_MODELS.slice(0, 3));
+  eq(f.sleeps, []);
+  assert(f.logs.some((l) => l.includes("answered by " + GEMINI_MODELS[2])));
+});
+
+Deno.test("Gemini generator waits and retries the model list, then reports the last error", async () => {
+  const busy = () => new ApiError({ status: 429, message: '{"error":{"code":429,"details":[{"retryDelay":"7s"}]}}' });
+  const f = fakeGemini([busy]);
+  try {
+    await f.generate(geminiReq());
+    throw new Error("should fail");
+  } catch (e) {
+    eq([(e as AiError).status, (e as AiError).code, (e as AiError).retryable], [503, "ai_unavailable", true]);
+  }
+  eq(f.calls.length, GEMINI_MODELS.length * 3);
+  eq(f.sleeps, [7000, 7000]);
+});
+
+Deno.test("Gemini refusals and bad keys stop immediately; retired models do not cause waiting", async () => {
+  const refused = fakeGemini([() => ({ promptFeedback: { blockReason: "SAFETY" } })]);
+  try { await refused.generate(geminiReq()); throw new Error("should fail"); } catch (e) { eq((e as AiError).code, "ai_refused"); }
+  eq(refused.calls.length, 1);
+
+  const badKey = fakeGemini([() => new ApiError({ status: 400, message: "API key not valid. Please pass a valid API key. API_KEY_INVALID" })]);
+  try { await badKey.generate(geminiReq()); throw new Error("should fail"); } catch (e) { eq([(e as AiError).status, (e as AiError).code], [424, "not_configured"]); }
+  eq(badKey.calls.length, 1);
+
+  const retired = fakeGemini([() => new ApiError({ status: 404, message: "model is no longer available" })]);
+  try { await retired.generate(geminiReq()); throw new Error("should fail"); } catch (e) { eq((e as AiError).code, "ai_request_rejected"); }
+  eq([retired.calls.length, retired.sleeps.length], [GEMINI_MODELS.length, 0]);
+});
+
+Deno.test("parseGeminiReply and classifyGeminiError map every outcome", () => {
+  const code = (fn: () => unknown) => { try { fn(); return "ok"; } catch (e) { const a = e as AiError; return `${a.status} ${a.code} ${a.retryable}`; } };
+  eq(code(() => parseGeminiReply({ candidates: [{ finishReason: "PROHIBITED_CONTENT" }] }, "x")), "422 ai_refused false");
+  eq(code(() => parseGeminiReply({ text: '{"a":', candidates: [{ finishReason: "MAX_TOKENS" }] }, "x")), "502 ai_malformed true");
+  eq(code(() => parseGeminiReply({ text: "not json", candidates: [{ finishReason: "STOP" }] }, "x")), "502 ai_malformed true");
+  eq(code(() => parseGeminiReply({ text: "[1,2]", candidates: [{ finishReason: "STOP" }] }, "x")), "502 ai_malformed true");
+  eq(parseGeminiReply({ text: ' {"a":1} ', candidates: [{ finishReason: "STOP" }] }, "x"), { a: 1 });
+  const k = (e: unknown) => { const o = classifyGeminiError(e, "x", "m"); return `${o.kind} ${o.error.status} ${o.error.code}`; };
+  eq(k(new ApiError({ status: 403, message: "PERMISSION_DENIED" })), "fatal 424 not_configured");
+  eq(k(new ApiError({ status: 400, message: "User location is not supported for the API use." })), "fatal 424 not_configured");
+  eq(k(new ApiError({ status: 400, message: "Invalid JSON payload" })), "fatal 500 ai_request_rejected");
+  eq(k(new ApiError({ status: 500, message: "internal" })), "next 503 ai_unavailable");
+  eq(k(new TypeError("fetch failed")), "next 503 ai_unavailable");
+  assert(classifyGeminiError(new ApiError({ status: 429, message: "Quota exceeded for metric: requests per day (GenerateRequestsPerDayPerProjectPerModel-FreeTier)" }), "x", "m").error.message.includes("daily free quota"));
+  eq([retryDelayMs('"retryDelay": "12s"'), retryDelayMs("Please retry in 3.2s."), retryDelayMs("nothing")], [12000, 3200, null]);
+});
+
+Deno.test("handler resolves the AI back end per request", async () => {
+  let available = false;
+  const store = new MemoryStore();
+  const handler = createHandler({
+    store, dailyLimit: 5, budgetMs: 60_000, log: () => {},
+    resolveGenerator: () => Promise.resolve(available ? (() => Promise.resolve(makeOutline(parseRequest({ subject: "Stars" })))) : null),
+  });
+  const start = () => handler(new Request("http://x/", { method: "POST", headers: { Authorization: "Bearer token-ada" }, body: JSON.stringify({ action: "start", request: { subject: "Stars" } }) }));
+  const r1 = await start();
+  eq(r1.status, 424);
+  eq(store.generations.size, 0);
+  available = true;
+  const r2 = await start();
+  eq(r2.status, 200);
+  eq(store.generations.size, 1);
 });
 
 // ---------------------------------------------------------------- validate.ts / prompts.ts / store.ts

@@ -1,4 +1,4 @@
-// JSON schemas for Claude structured outputs (output_config.format).
+// JSON schemas for structured outputs (Claude output_config.format, Gemini responseJsonSchema).
 // Structured outputs guarantee the SHAPE (required keys, types, enums, no extra keys). Counts and lengths
 // (exactly 4 options, answer index 0-3, text limits, number of levels/questions) are not expressed here;
 // they are enforced by validate.ts, which rejects or repairs anything out of range.

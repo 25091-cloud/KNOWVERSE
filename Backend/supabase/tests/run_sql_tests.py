@@ -259,6 +259,20 @@ def test_security(a, b):
     check(r.returncode != 0 and "permission denied" in r.stderr, "anon role cannot call game RPCs")
 
 
+def test_ai_key_vault(a):
+    print("AI key in vault")
+    psql("insert into vault.decrypted_secrets (name, decrypted_secret) values ('gemini_api_key', 'test-key-123'), ('other_secret', 'nope');")
+    a.fails("select public.kv_ai_secret('gemini_api_key');", "permission denied")
+    r = psql("set role anon;\nselect public.kv_ai_secret('gemini_api_key');", expect_ok=False)
+    check(r.returncode != 0 and "permission denied" in r.stderr, "anon cannot read AI keys")
+    got = psql("set role service_role;\nselect coalesce(public.kv_ai_secret('gemini_api_key'), '<null>');").stdout.strip().splitlines()[-1]
+    check(got == "test-key-123", f"service role reads the Gemini key ({got})")
+    other = psql("set role service_role;\nselect coalesce(public.kv_ai_secret('other_secret'), '<null>');").stdout.strip().splitlines()[-1]
+    check(other == "<null>", "only the two AI key names are readable")
+    missing = psql("set role service_role;\nselect coalesce(public.kv_ai_secret('anthropic_api_key'), '<null>');").stdout.strip().splitlines()[-1]
+    check(missing == "<null>", "an unset key reads as null")
+
+
 def test_own_adventure_and_rate_limit(b):
     print("generated adventures and rate limit")
     adv = json.loads(json.dumps(ADVENTURE))
@@ -278,6 +292,33 @@ def test_own_adventure_and_rate_limit(b):
         r = psql(f"set role service_role;\nselect public.kv_begin_generation('{b.id}', '{{}}'::jsonb, 2);", expect_ok=False)
         ok.append(r.returncode == 0 or "rate_limited" not in r.stderr)
     check(ok == [True, True, False], "daily generation limit enforced")
+
+
+def test_edge_function_tables():
+    """Walk the exact table operations of functions/generate-adventure/store.ts as service_role."""
+    print("Edge Function table access (service_role)")
+    u = User("Eve")
+    svc = "set role service_role;\n"
+    def svc_value(sql):
+        return psql(svc + sql).stdout.strip().splitlines()[-1]
+    gen = svc_value(f"select public.kv_begin_generation('{u.id}', '{{\"subject\":\"x\"}}'::jsonb, 5);")
+    check(svc_value(f"select status from public.adventure_generations where id = '{gen}' and user_id = '{u.id}';") == "outlining", "service role reads its generation job")
+    psql(svc + f"update public.adventure_generations set outline = '{{}}'::jsonb, status = 'writing' where id = '{gen}';")
+    for _ in range(2):  # saveLevel is insert ... on conflict do nothing, and may run twice
+        psql(svc + f"insert into public.adventure_generation_levels (generation_id, level_index, level) values ('{gen}', 0, '{{}}'::jsonb) on conflict (generation_id, level_index) do nothing;")
+    check(svc_value(f"select count(*) from public.adventure_generation_levels where generation_id = '{gen}';") == "1", "service role saves and lists levels")
+    adv = json.loads(json.dumps(ADVENTURE))
+    adv["levels"] = adv["levels"][:1]
+    adv_json = json.dumps(adv).replace("'", "''")
+    adv_id = svc_value(f"select public.kv_store_adventure('{u.id}', '{adv_json}'::jsonb, false, null);")
+    check(svc_value(f"select adventure_data->>'title' from public.adventures where id = '{adv_id}';") == adv["title"], "service role reads a stored adventure back")
+    psql(svc + f"update public.adventure_generations set status = 'finalized', adventure_id = '{adv_id}' where id = '{gen}';")
+    psql(svc + f"update public.adventure_generations set status = 'failed', error = 'x', counts_toward_limit = false where id = '{gen}';")
+    check(u.value(f"select status from public.adventure_generations where id = '{gen}'") == "failed", "owner sees the job status")
+    r = psql(svc + f"update public.adventure_generations set user_id = gen_random_uuid() where id = '{gen}';", expect_ok=False)
+    check(r.returncode != 0 and "permission denied" in r.stderr, "service role cannot reassign a job to another user")
+    r = psql(svc + f"delete from public.adventures where id = '{adv_id}';", expect_ok=False)
+    check(r.returncode != 0 and "permission denied" in r.stderr, "service role cannot delete adventures directly")
 
 
 def test_full_adventure():
@@ -314,7 +355,9 @@ def main():
     a = test_profile_and_grading()
     b = test_rewards_and_achievements(a)
     test_security(a, b)
+    test_ai_key_vault(a)
     test_own_adventure_and_rate_limit(b)
+    test_edge_function_tables()
     test_full_adventure()
     test_played_at_clamp()
     if not keep:

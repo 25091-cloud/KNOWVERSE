@@ -2,7 +2,8 @@
   "lock": false,
   "imports": {
     "@anthropic-ai/sdk": "npm:@anthropic-ai/sdk@^1.23.0",
-    "@supabase/supabase-js": "npm:@supabase/supabase-js@^2.49.0"
+    "@supabase/supabase-js": "npm:@supabase/supabase-js@^2.49.0",
+    "@google/genai": "npm:@google/genai@^3.12.0"
   },
   "tasks": {
     "test": "deno test --allow-env generate_adventure_test.ts",

@@ -1,36 +1,14 @@
-// The only place that talks to the Claude API. The key comes from the ANTHROPIC_API_KEY secret and never
-// leaves this function. Each call asks for JSON matching a schema (structured outputs) and the reply is parsed
+// Claude back end. The key comes from the ANTHROPIC_API_KEY secret (or the Vault secret anthropic_api_key) and
+// never leaves this function. Each call asks for JSON matching a schema (structured outputs) and the reply is parsed
 // here; the content is then validated by validate.ts. Nothing the model writes is ever executed.
 
 import Anthropic from "@anthropic-ai/sdk";
+import { AiError, type JsonGenerator } from "./ai.ts";
 import { SYSTEM_PROMPT } from "./prompts.ts";
 
+export { AiError, type JsonGenerator, type JsonRequest } from "./ai.ts";
+
 export const MODEL = "claude-opus-5-5";
-
-/** An error with the HTTP status / code the game understands (see AdventureGenerator.cs). */
-export class AiError extends Error {
-  constructor(
-    public readonly status: number,
-    public readonly code: string,
-    message: string,
-    public readonly retryable: boolean,
-    public readonly detail?: string,
-  ) {
-    super(message);
-  }
-}
-
-export interface JsonRequest {
-  /** Short label for logs, e.g. "outline" or "L2-M1". */
-  label: string;
-  prompt: string;
-  schema: Record<string, unknown>;
-  maxTokens: number;
-  signal: AbortSignal;
-}
-
-/** Calls the model and returns the parsed JSON object. Throws AiError. */
-export type JsonGenerator = (req: JsonRequest) => Promise<unknown>;
 
 /** Minimal view of the response we read (BetaMessage), so tests can pass plain objects. */
 export interface ModelReply {

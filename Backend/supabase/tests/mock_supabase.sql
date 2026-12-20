@@ -10,6 +10,15 @@ grant anon, authenticated, service_role to current_user;
 
 create schema auth;
 create schema extensions;
+create schema vault;
+
+-- Vault stand-in: the real view decrypts vault.secrets; here the value is stored as is.
+create table vault.decrypted_secrets (
+  id uuid primary key default gen_random_uuid(),
+  name text unique,
+  decrypted_secret text,
+  updated_at timestamptz not null default now()
+);
 grant usage on schema auth, extensions, public to anon, authenticated, service_role;
 
 create table auth.users (
@@ -24,7 +33,11 @@ create function auth.uid() returns uuid language sql stable as $$
 $$;
 grant execute on function auth.uid() to anon, authenticated, service_role;
 
--- Supabase's default privileges: API roles get everything on new objects in public (RLS then restricts rows).
-alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
+-- Supabase's default privileges. Older projects give the API roles everything on new tables (RLS then
+-- restricts rows), which the schema migration narrows for anon/authenticated. Newer projects do not
+-- expose new tables to the Data API, so service_role only gets references/trigger/truncate: mirror
+-- that stricter case so the explicit grants in migration 0006 are what the Edge Function relies on.
+alter default privileges in schema public grant all on tables to anon, authenticated;
+alter default privileges in schema public grant references, trigger, truncate on tables to service_role;
 alter default privileges in schema public grant all on functions to anon, authenticated, service_role;
 alter default privileges in schema public grant all on sequences to anon, authenticated, service_role;
