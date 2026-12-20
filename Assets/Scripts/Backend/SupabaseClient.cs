@@ -82,8 +82,11 @@ namespace Knowverse.Backend
                 req.SetRequestHeader("Content-Type", "application/json");
                 req.SetRequestHeader("Accept", "application/json");
                 req.SetRequestHeader("apikey", _config.SupabaseAnonKey);
-                string bearer = withUserToken && !string.IsNullOrEmpty(AccessToken) ? AccessToken : _config.SupabaseAnonKey;
-                req.SetRequestHeader("Authorization", "Bearer " + bearer);
+                // The user's access token goes in Authorization. Without one, only a legacy (JWT) anon key may be
+                // sent there too: the newer sb_publishable_ keys are not JWTs and are rejected in that header.
+                string bearer = withUserToken && !string.IsNullOrEmpty(AccessToken) ? AccessToken
+                    : _config.SupabaseAnonKey.StartsWith("eyJ") ? _config.SupabaseAnonKey : null;
+                if (bearer != null) req.SetRequestHeader("Authorization", "Bearer " + bearer);
                 if (prefer != null) req.SetRequestHeader("Prefer", prefer);
 
                 var tcs = new TaskCompletionSource<bool>();

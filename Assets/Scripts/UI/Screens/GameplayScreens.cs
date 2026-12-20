@@ -549,8 +549,10 @@ namespace Knowverse.UI
                 var c = ScreenKit.Card(_list, new Color(1, 1, 1, 0.05f), 28, 6);
                 ScreenKit.Label(c.transform, $"{idx++}. {q.Text}", UITheme.SmallSize + 2, UITheme.Text, FontStyle.Bold);
                 string yours = answered >= 0 && answered < q.Options.Count ? q.Options[answered] : "-";
-                ScreenKit.Label(c.transform, (correct ? "<color=#7CE6A0>Your answer: " : "<color=#F08080>Your answer: ") + Escape(yours) + "</color>", UITheme.SmallSize, UITheme.Text);
-                if (!correct) ScreenKit.Label(c.transform, "<color=#7CE6A0>Correct answer: " + Escape(q.Options[q.CorrectAnswerIndex]) + "</color>", UITheme.SmallSize, UITheme.Text);
+                // Whole-label colours (not rich-text tags) so Arabic answers keep their colour too.
+                var good = new Color(0.49f, 0.90f, 0.63f); var bad = new Color(0.94f, 0.50f, 0.50f);
+                ScreenKit.Label(c.transform, "Your answer: " + Escape(yours), UITheme.SmallSize, correct ? good : bad);
+                if (!correct) ScreenKit.Label(c.transform, "Correct answer: " + Escape(q.Options[q.CorrectAnswerIndex]), UITheme.SmallSize, good);
                 ScreenKit.Label(c.transform, Escape(q.Explanation), UITheme.TinySize + 2, UITheme.TextDim);
             }
             _scroll.verticalNormalizedPosition = 1;

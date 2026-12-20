@@ -99,13 +99,17 @@ namespace Knowverse.UI
             return img;
         }
 
+        /// <summary>A label. Uses <see cref="KvText"/>, which also displays Arabic (shaping + right-to-left order).
+        /// Pass <paramref name="plain"/> for text an InputField edits: caret positions need the raw characters.</summary>
         public static Text Text(Transform parent, string text, int size = UITheme.BodySize, Color? color = null, TextAnchor align = TextAnchor.MiddleLeft,
-            FontStyle style = FontStyle.Normal, string name = "Text", bool richText = false)
+            FontStyle style = FontStyle.Normal, string name = "Text", bool richText = false, bool plain = false)
         {
             var rt = Rect(name, parent);
-            var t = rt.gameObject.AddComponent<Text>();
-            t.font = UITheme.Font; t.text = text ?? ""; t.fontSize = size; t.color = color ?? UITheme.Text; t.alignment = align;
-            t.fontStyle = style; t.raycastTarget = false; t.supportRichText = richText;
+            var t = plain ? rt.gameObject.AddComponent<Text>() : rt.gameObject.AddComponent<KvText>();
+            // Alignment and rich-text mode before the text: KvText mirrors the alignment for right-to-left text.
+            t.font = UITheme.Font; t.alignment = align; t.supportRichText = richText;
+            t.fontSize = size; t.color = color ?? UITheme.Text; t.text = text ?? "";
+            t.fontStyle = style; t.raycastTarget = false;
             t.horizontalOverflow = HorizontalWrapMode.Wrap; t.verticalOverflow = VerticalWrapMode.Overflow;
             t.lineSpacing = 1.05f;
             return t;
@@ -207,7 +211,7 @@ namespace Knowverse.UI
             var img = rt.gameObject.AddComponent<Image>();
             img.sprite = UISprites.RoundedSmall; img.type = UnityEngine.UI.Image.Type.Sliced; img.color = new Color(1, 1, 1, 0.1f);
             var field = rt.gameObject.AddComponent<InputField>();
-            var text = Text(rt, "", fontSize, UITheme.Text, multiline ? TextAnchor.UpperLeft : TextAnchor.MiddleLeft, FontStyle.Normal, "Text");
+            var text = Text(rt, "", fontSize, UITheme.Text, multiline ? TextAnchor.UpperLeft : TextAnchor.MiddleLeft, FontStyle.Normal, "Text", plain: true);
             text.rectTransform.Stretch(24, 24, 14, 14);
             text.supportRichText = false;
             var ph = Text(rt, placeholder, fontSize, new Color(1, 1, 1, 0.35f), multiline ? TextAnchor.UpperLeft : TextAnchor.MiddleLeft, FontStyle.Italic, "Placeholder");

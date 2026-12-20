@@ -1,0 +1,7 @@
+{
+  "supabaseUrl": "https://ccczjrpopdijadzxucic.supabase.co",
+  "supabaseAnonKey": "sb_publishable_CpsX_71rshHfBDP9Z8H3ug_nUWEgA17",
+  "generateFunction": "generate-adventure",
+  "allowAnonymousAuth": true,
+  "generationConcurrency": 2
+}
