@@ -1,0 +1,27 @@
+// Dev helper: opens the game with Supabase mocked and takes screenshots of a few states.
+import { chromium } from "playwright";
+import { createMock, SUPABASE } from "../e2e/mock.mjs";
+const [out = "/tmp/shot", w = "1280", h = "720", mobile = ""] = process.argv.slice(2);
+const b = await chromium.launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
+const ctx = await b.newContext(mobile ? { viewport: { width: +w, height: +h }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 } : { viewport: { width: +w, height: +h } });
+const p = await ctx.newPage();
+const mock = createMock();
+await p.route(`${SUPABASE}/**`, (r) => mock.handle(r));
+p.on("pageerror", (e) => console.log("pageerror:", e.message));
+p.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") console.log("console:", m.type(), m.text()); });
+await p.goto("http://localhost:5173/?e2e=1");
+await p.waitForFunction(() => window.__kv?.state().mode === "menu", null, { timeout: 90000 });
+await p.waitForTimeout(800);
+await p.screenshot({ path: `${out}-menu.png` });
+await p.click("[data-test=play]");
+await p.waitForTimeout(1500);
+await p.screenshot({ path: `${out}-hero.png` });
+await p.fill("[data-test=name]", "Yahya");
+await p.click("[data-test=begin]");
+await p.waitForTimeout(1200);
+await p.screenshot({ path: `${out}-tutorial.png` });
+await p.click("[data-test=tutorial-ok]");
+await p.waitForTimeout(800);
+await p.screenshot({ path: `${out}-play.png` });
+console.log(JSON.stringify(await p.evaluate(() => window.__kv.state().stats)), mock.calls.map((c) => c.path).join(","));
+await b.close();

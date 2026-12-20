@@ -8,6 +8,11 @@ With **Create my adventure**, players choose any subject, their level, a target 
 difficulty. An AI model (Google Gemini or Anthropic Claude), called through a secure Supabase Edge Function, then writes a full adventure for the
 existing world: missions, NPC dialogue, questions with explanations, and a final challenge for each level.
 
+> **Two versions share this backend.** The recommended one is the **mobile game in [`Game/`](Game/README.md)**,
+> written in TypeScript with three.js and packaged for Android with Capacitor. You work on it in VS Code with
+> `npm install` and `npm run dev`. The original Unity version is still in this folder (`Assets/`, `ProjectSettings/`),
+> and the rest of this page describes it. Both use the same Supabase project, server rules and starter adventure.
+
 | | |
 |---|---|
 | Engine | Unity 6 (URP, Input System, Cinemachine 3, uGUI), C# |
@@ -34,10 +39,13 @@ The full guide is in [Documentation/SETUP.md](Documentation/SETUP.md).
   performance, known limitations
 - [AI_SCHEMA.md](Documentation/AI_SCHEMA.md): the generation protocol, JSON schemas, validation, errors, cost
 - [TESTING.md](Documentation/TESTING.md): automated test suites and a manual test checklist
+- [GDD.md](Documentation/GDD.md): game design document, engine choice and architecture of the mobile game
+- [Game/README.md](Game/README.md): run, test and build the mobile game
 
 ## Repository layout
 
 ```
+Game/              Mobile game: TypeScript + three.js + Capacitor (Android). See Game/README.md
 Assets/            Unity project: Scripts, Shaders, Editor tools, Tests, Resources
 Backend/supabase/  migrations/, functions/generate-adventure/, tests/, config.toml
 Documentation/     Setup, architecture, AI schema, testing

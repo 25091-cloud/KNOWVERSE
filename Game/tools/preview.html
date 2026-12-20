@@ -1,0 +1,23 @@
+<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#000}</style></head>
+<body><script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+const r = new THREE.WebGLRenderer({ antialias: true }); r.setSize(innerWidth, innerHeight); r.shadowMap.enabled = true;
+document.body.appendChild(r.domElement);
+const s = new THREE.Scene(); s.background = new THREE.Color("#9fd3f0");
+const c = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.1, 200); c.position.set(0, 14, 26); c.lookAt(0, 0.5, 0);
+s.add(new THREE.HemisphereLight("#dff3ff", "#6b8a4a", 1.6));
+const d = new THREE.DirectionalLight("#fff3d6", 2.2); d.position.set(8, 14, 6); d.castShadow = true; d.shadow.camera.left=-20; d.shadow.camera.right=20; d.shadow.camera.top=20; d.shadow.camera.bottom=-20; s.add(d);
+const g = new THREE.Mesh(new THREE.PlaneGeometry(80, 80), new THREE.MeshLambertMaterial({ color: "#7cbf5a" })); g.rotation.x = -Math.PI/2; g.receiveShadow = true; s.add(g);
+const list = new URLSearchParams(location.search).get("m").split(",");
+const L = new GLTFLoader(); let i = 0; const cols = 6;
+for (const m of list) {
+  const k = i++; const gl = await L.loadAsync("/models/" + m + ".glb");
+  const o = gl.scene; o.traverse(n => { if (n.isMesh) { n.castShadow = true; n.receiveShadow = true; } });
+  const box = new THREE.Box3().setFromObject(o); const size = box.getSize(new THREE.Vector3());
+  const sc = 3 / Math.max(size.x, size.y, size.z); o.scale.setScalar(sc);
+  o.position.set((k % cols - (cols-1)/2) * 4.5, 0, Math.floor(k / cols) * 5 - 5); s.add(o);
+  console.log(m, size.toArray().map(v=>v.toFixed(2)).join(" x "));
+}
+r.render(s, c); document.title = "ready";
+</script></body></html>

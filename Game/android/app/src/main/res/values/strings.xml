@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">KNOWVERSE</string>
+    <string name="title_activity_main">KNOWVERSE</string>
+    <string name="package_name">app.knowverse.game</string>
+    <string name="custom_url_scheme">app.knowverse.game</string>
+</resources>

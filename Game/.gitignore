@@ -1,0 +1,10 @@
+node_modules/
+dist/
+e2e/screenshots/
+*.log
+android/app/build/
+android/.gradle/
+android/build/
+android/local.properties
+android/.idea/
+android/app/src/main/assets/public/

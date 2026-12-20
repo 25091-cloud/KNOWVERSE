@@ -1,0 +1,210 @@
+# KNOWVERSE: mobile game (TypeScript + Three.js)
+
+This is the mobile version of KNOWVERSE, a 3D open-world learning adventure. You develop it in VS Code with
+TypeScript, and it runs on Android (through Capacitor) and in any modern browser. It uses the same Supabase
+backend, rules and starter adventure as the Unity version in the repository root.
+
+You explore Lumen Village, the Whispering Forest, Silverstream Crossing, the Astral Academy and the Temple of
+Echoes. Villagers give you missions made of multiple-choice questions. Every new region stays sealed behind
+a barrier until you pass the final challenge of the level before it. Visiting a region never unlocks it.
+
+| | |
+|---|---|
+| Language | TypeScript 6 (strict) |
+| 3D | three.js r187 (WebGL 2) |
+| Build | Vite 8 |
+| Android | Capacitor 8 (a native Android app that hosts the game in a full-screen WebView) |
+| Backend | Supabase: Auth (guest + email), Postgres with row-level security, RPCs, Edge Function `generate-adventure` |
+| Tests | Vitest (unit), Playwright (end-to-end, in real Chromium with WebGL) |
+
+The reasons for this stack are in [Documentation/GDD.md](../Documentation/GDD.md), section 3, "Engine selection".
+
+## 1. Run it in VS Code
+
+You need **Node.js 20 or newer** (22 LTS recommended) and VS Code.
+
+```bash
+cd Game
+```
+
+```bash
+npm install
+```
+
+```bash
+npm run dev
+```
+
+Open http://localhost:5173 in Chrome or Edge.
+
+To try it on your phone without building an APK, connect the phone to the same Wi-Fi network. Then open the
+`Network:` address that `npm run dev` prints, for example `http://192.168.1.20:5173`.
+
+### Controls
+
+| | Keyboard and mouse | Touch (phone) |
+|---|---|---|
+| Move | WASD or arrow keys | Joystick: touch anywhere on the left side of the screen |
+| Sprint | Shift | Push the joystick to its edge |
+| Jump | Space | Jump button |
+| Talk / interact | E, F or Enter | Talk button |
+| Look around | Drag with the mouse | Drag on the right side of the screen |
+| Zoom | Mouse wheel | Pinch |
+| Answer a question | 1–4 or A–D, then Enter | Tap an answer |
+| Map / pause menu | M / Esc (P: profile, L: adventures) | Buttons in the top-right corner |
+
+## 2. Tests
+
+```bash
+npm test
+```
+
+This runs 54 unit tests: progression, the adventure validator, quests, rewards, achievements, world layout
+and collision, the quest director, NPC behaviour, cloud sync merging, the AI generator client and local storage.
+
+```bash
+npm run build
+```
+
+```bash
+npx playwright install chromium
+```
+
+You only need the `playwright install` step once, on a new computer.
+
+```bash
+npm run e2e
+```
+
+This runs 15 end-to-end tests. They play the real game in Chromium with a mocked Supabase:
+
+- boot and the draw-call budget
+- hero selection and profile sync
+- movement, jumping and terrain
+- barriers that never unlock by visiting
+- an NPC mission with rewards and server submission
+- failing a mission and retrying
+- level 1 unlocking only the forest
+- **a complete playthrough of all 15 missions** (all regions open, the trophy appears)
+- a treasure chest
+- the touch joystick
+- the AI creator, with a retry after a server error and with a clear message on a permanent error
+- all panels and the quality setting
+- offline play
+- saving across reloads
+
+Screenshots go to `e2e/screenshots/`. To run one test by name, use `node e2e/run.mjs "AI creator"`.
+
+## 3. Build the Android app
+
+You need **Android Studio** (it includes the Android SDK and Java 21).
+
+1. Build the game and copy it into the Android project:
+
+   ```bash
+   npm run android:sync
+   ```
+
+2. Open the Android project in Android Studio:
+
+   ```bash
+   npm run android:open
+   ```
+
+3. Plug in your phone with **USB debugging** enabled (Settings → About phone → tap Build number 7 times, then
+   Developer options → USB debugging) and press **Run ▶**.
+   Or use **Build → Build App Bundle(s) / APK(s) → Build APK(s)**.
+   The APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
+
+If Android Studio and the SDK are already installed, you can build from the command line instead:
+
+```bash
+cd android && ./gradlew assembleDebug
+```
+
+Run `npm run android:sync` again after every change to the game code before you build again.
+
+**Release build (Google Play):** in Android Studio, choose **Build → Generate Signed App Bundle / APK** and
+create a keystore. Keep the keystore file and its passwords safe and outside this repository. Google Play
+needs the same keystore for every update.
+
+**App settings already made:**
+
+- landscape (either way up)
+- full screen (swipe from an edge to show the system bars)
+- the screen stays on while you play
+- the Android back button closes panels and pauses
+- progress is saved when the app goes to the background
+- WebGL 2 / OpenGL ES 3.0 is required (almost all phones since 2014)
+
+The icon and splash screens come from `public/icon.svg`. Run `node tools/android-assets.mjs` to regenerate them.
+
+## 4. Backend and keys
+
+The game talks to the Supabase project `ccczjrpopdijadzxucic`. Its URL and **publishable** key are in
+`src/backend/config.ts`. The publishable key is designed to be public: row-level security and the RPC functions
+decide what each player may read or write. The server checks every answer, so a modified client cannot give
+itself XP or coins.
+
+**The AI key (Gemini) is never in the game or in this repository.** It is stored only in Supabase Vault
+(`gemini_api_key`). The game calls the `generate-adventure` Edge Function with the player's login token, and
+the function calls the AI on the server. The game shows the generated adventure only as text and validates
+it before use. It never runs AI-generated code.
+
+Players start as guests automatically (anonymous sign-ins are enabled in the Supabase dashboard). In
+**Profile** they can turn the guest account into an email account and keep their progress. Without a
+connection the game still works fully. Results are queued and sent when the connection returns.
+
+## 5. Project layout
+
+```
+Game/
+  index.html            page with the canvas and the UI layer
+  src/
+    main.ts             start-up, WebGL check, Android back button and pause handling
+    core/               game rules with no 3D: types, adventure validation, progression, quests, rewards, achievements
+    engine/             renderer, quality tiers and adaptive resolution, input (keyboard, mouse, touch), camera, model loading
+    world/              region layout, terrain, water, sky, barriers, vegetation, buildings, collision
+    actors/             heroes, animated characters, NPC behaviour, quest markers, the player controller
+    game/               the game loop and modes, the quest director, local save and adventure library
+    backend/            Supabase auth, cloud sync, the AI generator client
+    audio/              sound effects, generated music and ambience
+    ui/                 HUD, minimap, menus, dialogue, quiz, results, map, profile, creator, settings
+    data/               the starter adventure (the same content as on the server)
+  public/               Kenney models and sounds (CC0), icon, CREDITS.md
+  tests/                Vitest unit tests
+  e2e/                  Playwright end-to-end tests and the Supabase mock
+  tools/                developer tools: world viewer, screenshot scripts, Android icon generator
+  android/              the Capacitor Android project (generated; MainActivity and manifest are customised)
+```
+
+Developer tools: with `npm run dev` running, open http://localhost:5173/tools/worldview.html to fly
+through the world from preset viewpoints. Open `tools/char.html` to preview the hero palettes.
+
+## 6. Status
+
+**Verified in this environment:**
+
+- type checking
+- the production build
+- 54/54 unit tests
+- 15/15 end-to-end tests in Chromium with WebGL (software rendering), including a full playthrough and the
+  touch controls on a phone-sized screen
+- the backend functions were tested live on the Supabase project earlier (the Unity phase), including a real
+  AI generation with Gemini
+
+**Not verified yet:**
+
+- **Running on a real Android phone.** The Android project is generated and configured, but this build
+  environment has no Android SDK, so the APK has not been compiled here yet. Performance on real phones is
+  not measured either. The game picks a low, medium or high quality tier for the device and lowers its
+  resolution automatically when the frame rate drops.
+- **The live Supabase connection from this game.** This build environment cannot reach the Supabase host, so
+  the end-to-end tests use a mock that copies the real API. The calls are the same ones the Unity version used
+  against the live project.
+
+## 7. Assets
+
+All 3D models and sound effects are by Kenney (CC0). The fonts are Nunito and Cairo (SIL OFL). Everything else
+is original and made in code: terrain, water, sky, buildings, vegetation, UI, music and chimes. There are no
+copyrighted characters, maps or logos. See [public/CREDITS.md](public/CREDITS.md).

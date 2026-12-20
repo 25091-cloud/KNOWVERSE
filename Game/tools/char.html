@@ -1,0 +1,23 @@
+<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#000}</style></head>
+<body><script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
+const r = new THREE.WebGLRenderer({ antialias: true }); r.setSize(innerWidth, innerHeight); r.shadowMap.enabled = true;
+document.body.appendChild(r.domElement);
+const s = new THREE.Scene(); s.background = new THREE.Color("#9fd3f0");
+const c = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.1, 200); c.position.set(0, 1.2, 4.2); c.lookAt(0, 0.45, 0);
+s.add(new THREE.HemisphereLight("#dff3ff", "#6b8a4a", 1.6));
+const d = new THREE.DirectionalLight("#fff3d6", 2.2); d.position.set(3, 6, 4); d.castShadow = true; s.add(d);
+const g = new THREE.Mesh(new THREE.PlaneGeometry(20, 20), new THREE.MeshLambertMaterial({ color: "#7cbf5a" })); g.rotation.x = -Math.PI/2; g.receiveShadow = true; s.add(g);
+const gl = await new GLTFLoader().loadAsync("/models/arena/character-soldier.glb");
+const names = ["idle","walk","sprint","jump","interact-right","emote-yes"];
+const mixers = [];
+names.forEach((n, i) => {
+  const o = SkeletonUtils.clone(gl.scene); o.position.x = (i - 2.5) * 0.9; s.add(o);
+  o.traverse(m => { if (m.isMesh) { m.castShadow = true; console.log("mesh", m.name, m.material.name); } });
+  const mx = new THREE.AnimationMixer(o); mx.clipAction(gl.animations.find(a => a.name === n)).play(); mx.update(0.35); mixers.push(mx);
+});
+const img = gl.parser.json.images; console.log(JSON.stringify(gl.scene.children.map(c=>c.name)));
+r.render(s, c); document.title = "ready";
+</script></body></html>
