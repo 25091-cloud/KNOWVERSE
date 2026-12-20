@@ -19,7 +19,21 @@ a barrier until you pass the final challenge of the level before it. Visiting a 
 
 The reasons for this stack are in [Documentation/GDD.md](../Documentation/GDD.md), section 3, "Engine selection".
 
-## 1. Run it in VS Code
+## 1. Play on a PC (Windows, macOS, Linux)
+
+1. Install **Node.js LTS** from https://nodejs.org (accept the defaults).
+2. Get the project. You can use `git clone https://github.com/25091-cloud/KNOWVERSE.git`, or on GitHub choose
+   **Code → Download ZIP** and extract it.
+3. **Windows:** open the `Game` folder and double-click **`play-on-pc.bat`**. The first run installs the
+   packages, which takes a minute or two. The game then opens in your browser. Keep the black window open while
+   you play, and close it to stop the game.
+
+   **macOS / Linux:** in a terminal inside the `Game` folder, run `npm install` once, then `npm run play`.
+
+The game uses your keyboard and mouse (see Controls below). Your progress is saved in the browser, and it
+also syncs to your account when you are online.
+
+## 2. Develop in VS Code
 
 You need **Node.js 20 or newer** (22 LTS recommended) and VS Code.
 
@@ -35,7 +49,11 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:5173 in Chrome or Edge.
+Open http://localhost:5173 in Chrome or Edge. The page reloads by itself when you save a file.
+
+> **Windows, "running scripts is disabled on this system":** VS Code's default PowerShell terminal can block
+> `npm`. Either switch the terminal to **Command Prompt** (the **⌄** next to **+** in the terminal panel), or run
+> `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once in PowerShell.
 
 To try it on your phone without building an APK, connect the phone to the same Wi-Fi network. Then open the
 `Network:` address that `npm run dev` prints, for example `http://192.168.1.20:5173`.
@@ -53,7 +71,7 @@ To try it on your phone without building an APK, connect the phone to the same W
 | Answer a question | 1–4 or A–D, then Enter | Tap an answer |
 | Map / pause menu | M / Esc (P: profile, L: adventures) | Buttons in the top-right corner |
 
-## 2. Tests
+## 3. Tests
 
 ```bash
 npm test
@@ -106,7 +124,7 @@ npm run e2e:live -- --ai
 It prints the id of the guest account it created, so you can delete it in the Supabase dashboard
 (Authentication → Users).
 
-## 3. Build the Android app
+## 4. Build the Android app
 
 You need **Android Studio** (it includes the Android SDK and Java 21).
 
@@ -150,7 +168,7 @@ needs the same keystore for every update.
 
 The icon and splash screens come from `public/icon.svg`. Run `node tools/android-assets.mjs` to regenerate them.
 
-## 4. Backend and keys
+## 5. Backend and keys
 
 The game talks to the Supabase project `ccczjrpopdijadzxucic`. Its URL and **publishable** key are in
 `src/backend/config.ts`. The publishable key is designed to be public: row-level security and the RPC functions
@@ -166,7 +184,7 @@ Players start as guests automatically (anonymous sign-ins are enabled in the Sup
 **Profile** they can turn the guest account into an email account and keep their progress. Without a
 connection the game still works fully. Results are queued and sent when the connection returns.
 
-## 5. Project layout
+## 6. Project layout
 
 ```
 Game/
@@ -192,7 +210,7 @@ Game/
 Developer tools: with `npm run dev` running, open http://localhost:5173/tools/worldview.html to fly
 through the world from preset viewpoints. Open `tools/char.html` to preview the hero palettes.
 
-## 6. Status
+## 7. Status
 
 **Verified in this environment:**
 
@@ -208,12 +226,16 @@ through the world from preset viewpoints. Open `tools/char.html` to preview the 
 
 **Not verified yet:**
 
+- **`play-on-pc.bat` on Windows.** There is no Windows machine here, so the launcher has not been run on
+  Windows. The `npm run play` command it calls was tested: it builds the game, serves it, and the game loads
+  without errors.
+
 - **Running on a real Android phone.** The APK builds, but this environment cannot run an Android emulator,
   so nobody has opened it on a device yet. Performance on real phones is not measured either. The game picks
   a low, medium or high quality tier for the device and lowers its resolution automatically when the frame
   rate drops.
 
-## 7. Assets
+## 8. Assets
 
 All 3D models and sound effects are by Kenney (CC0). The fonts are Nunito and Cairo (SIL OFL). Everything else
 is original and made in code: terrain, water, sky, buildings, vegetation, UI, music and chimes. There are no
