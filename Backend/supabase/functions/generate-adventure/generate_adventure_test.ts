@@ -1,13 +1,13 @@
 // Tests for the generate-adventure function with an in-memory store and a scripted model (no network, no key).
-// Run: deno test --allow-env generate_adventure_test.ts   (from this folder)
+// Run: deno test --allow-env --allow-read generate_adventure_test.ts   (from this folder)
 
 import Anthropic from "@anthropic-ai/sdk";
 import { ApiError } from "@google/genai";
 import { AiError, createClaudeGenerator, type JsonRequest, mapError, MODEL, parseReply } from "./claude.ts";
 import { classifyGeminiError, createGeminiGenerator, GEMINI_MODELS, type GeminiReply, parseGeminiReply, retryDelayMs } from "./gemini.ts";
-import { createHandler, type GenerationRow, RateLimitedError, type Store } from "./handler.ts";
-import { missionPrompt, outlinePrompt, regionOfLevel } from "./prompts.ts";
-import type { Adventure, GeneratedMission, Level, Outline } from "./schema.ts";
+import { type AdventureKey, createHandler, dropRepeats, type GenerationRow, RateLimitedError, SeenQuestions, type Store } from "./handler.ts";
+import { exerciseGuide, historyBlock, missionPrompt, outlinePrompt, regionOfLevel, skillPlan } from "./prompts.ts";
+import { type Adventure, type GeneratedMission, type GeneratedQuestion, type Level, missionSchema, missionSchemaFor, type Outline } from "./schema.ts";
 import { serviceKeyFromEnv } from "./store.ts";
 import { checkQuestion, type GenerationRequest, parseRequest, validateAdventure, ValidationError } from "./validate.ts";
 
@@ -82,6 +82,16 @@ class MemoryStore implements Store {
     g.adventureId = adventureId;
     return Promise.resolve();
   }
+  previousQuestions(userId: string, match: (a: AdventureKey) => boolean, excludeId: string) {
+    const out: unknown[] = [];
+    for (const [id, a] of this.adventures) {
+      const d = a.data;
+      if (a.userId !== userId || id === excludeId) continue;
+      if (!match({ subject: d.subject, category: d.category ?? "general", targetLanguage: d.targetLanguage ?? "" })) continue;
+      for (const l of d.levels) for (const m of [...l.missions, l.finalChallenge]) out.push(...structuredClone(m.questions));
+    }
+    return Promise.resolve(out);
+  }
 }
 
 function makeOutline(req: GenerationRequest, overrides: Partial<Outline> = {}): Outline {
@@ -90,7 +100,7 @@ function makeOutline(req: GenerationRequest, overrides: Partial<Outline> = {}): 
     unsuitableReason: "",
     title: "Secrets of the Stars",
     description: "A journey from the night sky to distant galaxies.",
-    subject: "Astronomy",
+    subject: req.subject,
     learningObjectives: ["Name the planets", "Explain eclipses", "Describe stars"],
     levels: Array.from({ length: req.levelCount }, (_, i) => ({
       title: `Level ${i + 1} of the sky`,
@@ -134,10 +144,17 @@ function scriptedModel(script: Script) {
   return { generate, calls };
 }
 
-/** The default model: follows the request in the prompt. */
+/** The default model: follows the request in the prompt. Replacement requests ("-R1") get fresh questions. */
 function defaultScript(request: GenerationRequest): Script {
   return (req) => {
-    if (req.label === "outline") return makeOutline(request);
+    if (req.label === "outline") {
+      const subject = /^subject: (".*")$/m.exec(req.prompt)?.[1];
+      return makeOutline({ ...request, subject: subject ? JSON.parse(subject) : request.subject });
+    }
+    if (/-R\d$/.test(req.label)) {
+      const n = Number(/Write exactly (\d+) NEW/.exec(req.prompt)?.[1] ?? 1);
+      return { questions: makeMission(n, req.label).questions };
+    }
     const count = req.label.endsWith("FINAL") ? request.finalQuestions : request.questionsPerMission;
     return makeMission(count, req.label);
   };
@@ -738,4 +755,295 @@ Deno.test("serviceKeyFromEnv prefers the new secret key", () => {
   eq(serviceKeyFromEnv(env({ SUPABASE_SECRET_KEYS: "not json", SUPABASE_SERVICE_ROLE_KEY: "legacy" })), "legacy");
   eq(serviceKeyFromEnv(env({ SUPABASE_SERVICE_ROLE_KEY: "legacy" })), "legacy");
   eq(serviceKeyFromEnv(env({})), null);
+});
+
+// ---------------------------------------------------------------- learning modes and repeated questions
+
+Deno.test("shared code is identical to the game's (modes, answers, dedupe)", () => {
+  const pairs = [["modes.ts", "learningModes.ts"], ["answers.ts", "answers.ts"], ["dedupe.ts", "dedupe.ts"]];
+  for (const [mine, game] of pairs) {
+    const here = Deno.readTextFileSync(new URL(`./${mine}`, import.meta.url));
+    const there = Deno.readTextFileSync(new URL(`../../../../Game/src/core/${game}`, import.meta.url));
+    const marker = `// ---- shared with Game/src/core/${game} ----\n`;
+    assert(here.includes(marker), `${mine}: marker missing`);
+    const lines = there.split("\n");
+    const lastImport = lines.findLastIndex((l) => l.startsWith("import "));
+    const gameBody = lines.slice(lastImport + 1).join("\n").replace(/^\n+/, "");
+    assert(here.slice(here.indexOf(marker) + marker.length) === gameBody,
+      `${mine} differs from Game/src/core/${game}: run "npm run sync-server" in Game/`);
+  }
+});
+
+const PY = { ...REQUEST, subject: "Python", category: "programming", modes: ["mcq", "code"], targetLanguage: "Python" };
+const FR = {
+  ...REQUEST, subject: "French", category: "language", targetLanguage: "French",
+  modes: ["writing", "speaking", "reading", "listening", "grammar", "vocabulary"],
+};
+
+Deno.test("parseRequest: categories, learning modes, target language and history", () => {
+  const old = parseRequest({ subject: "Volcanoes" });
+  eq([old.category, old.modes, old.targetLanguage, old.speechLang, old.history], ["general", [], "", "", []]);
+  const py = parseRequest(PY);
+  eq([py.category, py.modes, py.targetLanguage, py.speechLang], ["programming", ["mcq", "code"], "Python", ""]);
+  const fr = parseRequest({ ...FR, targetLanguage: "" });
+  eq([fr.category, fr.targetLanguage, fr.speechLang], ["language", "French", "fr-FR"]);
+  eq(parseRequest({ ...FR, targetLanguage: "Español", modes: ["reading"] }).speechLang, "es-ES");
+  eq(parseRequest({ ...FR, targetLanguage: "Klingon", modes: ["reading"] }).speechLang, "", "unknown language: no voice");
+  const fails = (body: Record<string, unknown>) => {
+    try {
+      parseRequest(body);
+      return "";
+    } catch (e) {
+      assert(e instanceof ValidationError);
+      return e.issues.join("|");
+    }
+  };
+  assert(fails({ ...PY, modes: [] }).includes("MCQ, Complete the Code"), "programming needs a mode");
+  assert(fails({ ...PY, modes: ["mcq", "speaking"] }).includes("MCQ, Complete the Code"), "no language modes in programming");
+  assert(fails({ ...FR, modes: ["code"] }).includes("at least one skill"), "no code in language adventures");
+  assert(fails({ ...FR, modes: ["reading", "reading"] }).includes("at least one skill"), "no repeated modes");
+  assert(fails({ ...REQUEST, modes: ["mcq"] }).includes("only to programming and language"));
+  assert(fails({ ...REQUEST, category: "cooking" }).includes("what kind of subject"));
+  assert(fails({ ...PY, targetLanguage: "x".repeat(41) }).includes("too long"));
+  const h = parseRequest({ ...PY, history: [{ text: "What does len() return?", answer: "the length" }, "junk", { text: "" }, null, ...Array(200).fill({ text: "Old question?", answer: "" })] });
+  eq(h.history.length, 120, "history keeps the newest 120");
+  eq(parseRequest({ ...PY, history: [{ text: "What does len() return?", answer: "the length" }, { text: "hi" }] }).history,
+    [{ text: "What does len() return?", answer: "the length" }]);
+});
+
+const code = (patch: Partial<GeneratedQuestion> = {}): GeneratedQuestion => ({
+  skill: "code", kind: "code_completion", question: "Complete the loop that prints 0 to 4.", code: "", passage: "", audioText: "",
+  template: "for i in ___(5):\n    ___(i)", blanks: [{ accepted: ["range"] }, { accepted: ["print"] }], options: [], correctAnswerIndex: -1,
+  explanation: "range(5) yields 0-4 and print shows each.", difficulty: "Easy", ...patch,
+});
+
+Deno.test("checkQuestion: typed exercises, modes and categories", () => {
+  const ctxPy = { category: "programming" as const, modes: ["mcq", "code"] };
+  const ctxFr = { category: "language" as const, modes: ["writing", "speaking", "reading", "listening", "grammar", "vocabulary"] };
+  const issues: string[] = [];
+  const q = checkQuestion(code(), "q", issues, Math.random, ctxPy)!;
+  eq(issues, []);
+  eq([q.kind, q.skill, q.options, q.correctAnswerIndex, q.answers], ["code_completion", "code", [], -1, [["range"], ["print"]]]);
+  eq(q.template, "for i in ___(5):\n    ___(i)", "indentation kept");
+  const check = (g: GeneratedQuestion, ctx: { category: "general" | "programming" | "language"; modes: string[] }) => {
+    const list: string[] = [];
+    checkQuestion(g, "q", list, Math.random, ctx);
+    return list.join("|");
+  };
+  assert(check(code({ blanks: [{ accepted: ["range"] }] }), ctxPy).includes("2 blank(s) but 1"));
+  assert(check(code({ template: "print(5)" }), ctxPy).includes("needs 1-4 blanks"));
+  assert(check(code({ blanks: [{ accepted: [] }, { accepted: ["print"] }] }), ctxPy).includes("at least one accepted"));
+  assert(check(code(), { category: "programming", modes: ["mcq"] }).includes("does not belong"), "code needs the code mode");
+  assert(check(code(), ctxFr).includes("does not belong"), "no code in a language adventure");
+  const gap = code({ skill: "grammar", kind: "fill_blank", question: "Complete with être.", template: "Nous ___ contents.", blanks: [{ accepted: ["sommes"] }] });
+  eq(check(gap, ctxFr), "");
+  assert(check(gap, ctxPy).includes("does not belong"), "no grammar in a programming adventure");
+  const speak = checkQuestion(code({ skill: "speaking", kind: "speaking", question: "Greet the baker.", template: "Bonjour, madame !", blanks: [] }), "q", [], Math.random, ctxFr)!;
+  eq(speak.answers, [["Bonjour, madame !"]], "the phrase itself is accepted");
+  const mcq = { question: "Which word means 'house'?", options: ["maison", "chat", "pain", "rue"], correctAnswerIndex: 0, explanation: "Maison is house.", difficulty: "Easy" as const };
+  assert(check({ ...mcq, skill: "reading", kind: "mcq", passage: "Too short." }, ctxFr).includes("need a text to read"));
+  assert(check({ ...mcq, skill: "listening", kind: "mcq", audioText: "" }, ctxFr).includes("need a text to speak"));
+  assert(check({ ...mcq, question: "Bonjour Marie: who is greeted?", skill: "listening", kind: "mcq", audioText: "Bonjour Marie" }, ctxFr).includes("must not quote"));
+  eq(check({ ...mcq, skill: "vocabulary", kind: "mcq" }, ctxFr), "");
+  const general = checkQuestion({ ...mcq, kind: "fill_blank", skill: "grammar" }, "q", [], Math.random)!;
+  eq([general.kind, general.skill], ["mcq", ""], "general adventures are always multiple choice");
+});
+
+Deno.test("mission schemas only allow the chosen modes", () => {
+  eq(missionSchemaFor("general", []), missionSchema);
+  const items = (s: unknown) => ((s as { properties: { questions: { items: { properties: Record<string, { enum?: string[] }> } } } })
+    .properties.questions.items.properties);
+  const py = items(missionSchemaFor("programming", ["mcq", "code"]));
+  eq([py.skill.enum, py.kind.enum], [["mcq", "code"], ["mcq", "code_completion"]]);
+  const fr = items(missionSchemaFor("language", ["speaking", "grammar"]));
+  eq([fr.skill.enum, fr.kind.enum], [["speaking", "grammar"], ["speaking", "mcq", "fill_blank"]]);
+  eq(skillPlan(["mcq", "code"], 4, 0), ["mcq", "code", "mcq", "code"]);
+  eq(skillPlan(["a", "b", "c"], 2, 4), ["b", "c"]);
+  const guide = exerciseGuide(parseRequest(PY), ["mcq", "code", "mcq"]);
+  assert(guide.includes('"code": kind "code_completion"') && guide.includes("no natural-language exercises"), guide);
+  assert(!guide.includes('"speaking"'));
+  const frGuide = exerciseGuide(parseRequest(FR), ["listening"]);
+  assert(frGuide.includes("never quote") && frGuide.includes("no programming"), frGuide);
+  eq(historyBlock(parseRequest(PY)), "");
+  assert(historyBlock(parseRequest({ ...PY, history: [{ text: "What does len() return?", answer: "length" }] })).includes("What does len() return?"));
+});
+
+/** A scripted model for programming and language adventures: typed exercises that follow the skills in the prompt. */
+function exerciseScript(request: GenerationRequest): Script {
+  return (req) => {
+    if (req.label === "outline") return makeOutline(request);
+    const replacement = /-R\d$/.test(req.label);
+    const plan = replacement
+      ? (/skills in order: ([^)]*)\)/.exec(req.prompt)?.[1] ?? "").split(", ")
+      : [...req.prompt.matchAll(/^\d+\. (\w+)$/gm)].map((m) => m[1]);
+    const questions = plan.map((skill, i) => exercise(skill, `${req.label}-${i + 1}`));
+    return replacement ? { questions } : { description: `Mission ${req.label}`, npc: { greeting: "Hi!", offer: "Try this.", completion: "Great!" }, questions };
+  };
+}
+
+const WORDS = ["maison", "jardin", "voiture", "fenêtre", "cuisine", "montagne", "rivière", "forêt", "plage", "école", "marché", "musée",
+  "château", "village", "colline", "nuage", "soleil", "étoile", "fleur", "arbre", "oiseau", "poisson", "cheval", "chien", "lapin",
+  "pomme", "fromage", "gâteau", "café", "thé", "lait", "beurre", "sucre", "farine", "œuf", "citron", "orange", "fraise", "cerise",
+  "poire", "raisin", "tomate", "carotte", "salade", "soupe", "pain", "riz", "pâtes", "viande", "livre", "stylo", "cahier", "table"];
+let wordSeq = 0;
+
+function exercise(skill: string, tag: string): GeneratedQuestion {
+  const w = WORDS[wordSeq++ % WORDS.length] + (wordSeq > WORDS.length ? String(wordSeq) : "");
+  const base = { skill, code: "", passage: "", audioText: "", template: "", blanks: [] as { accepted: string[] }[], options: [] as string[], correctAnswerIndex: -1, explanation: `Explained ${tag}.`, difficulty: "Medium" as const };
+  switch (skill) {
+    case "code":
+      return { ...base, kind: "code_completion", question: `Finish snippet ${tag}.`, template: `value_${tag.replace(/\W/g, "_")} = ___(${tag.length})`, blanks: [{ accepted: ["abs"] }] };
+    case "mcq":
+      return { ...base, kind: "mcq", question: `What does snippet ${tag} print?`, code: `print("${tag}")`, options: [tag, `${tag}!`, `"${tag}"`, "nothing"], correctAnswerIndex: 0 };
+    case "speaking":
+      return { ...base, kind: "speaking", question: `Say the word for ${w}.`, template: `J'aime le mot ${w}` };
+    case "reading":
+      return { ...base, kind: "mcq", question: `What does Marie see near the ${w}?`, passage: `Marie habite à Lyon. Près de la ${w}, elle voit un ${w} bleu tous les matins.`, options: [`un ${w} bleu`, "un chat", "un train", "rien"], correctAnswerIndex: 0 };
+    case "listening":
+      return { ...base, kind: "mcq", question: `Which object did Paul buy (${w})?`, audioText: `Paul achète ${w} au marché.`, options: [`${w}`, "a hat", "a book", "a car"], correctAnswerIndex: 0 };
+    default:
+      return { ...base, kind: "fill_blank", question: `${skill}: write the article for ${w}.`, template: `___ ${w}`, blanks: [{ accepted: [`la ${w}`] }] };
+  }
+}
+
+async function runRequest(s: ReturnType<typeof setup>, request: Record<string, unknown>) {
+  const start = await s.call({ action: "start", request });
+  eq(start.status, 200, "start status " + JSON.stringify(start.body));
+  const id = start.body.generationId as string;
+  for (let i = 0; i < (request.levelCount as number); i++) {
+    const r = await s.call({ action: "level", generationId: id, levelIndex: i });
+    eq(r.status, 200, `level ${i}: ${JSON.stringify(r.body)}`);
+  }
+  const fin = await s.call({ action: "finalize", generationId: id });
+  eq(fin.status, 200, "finalize " + JSON.stringify(fin.body));
+  return fin.body.adventure as Adventure;
+}
+
+const allQuestions = (adv: Adventure) => adv.levels.flatMap((l) => [...l.missions, l.finalChallenge].flatMap((m) => m.questions));
+
+Deno.test("programming adventure: MCQ and complete-the-code exercises only, with metadata", async () => {
+  const s = setup({ script: exerciseScript(parseRequest(PY)) });
+  const adv = await runRequest(s, PY);
+  eq([adv.category, adv.modes, adv.targetLanguage, adv.speechLang], ["programming", ["mcq", "code"], "Python", ""]);
+  eq(validateAdventure(adv), []);
+  const qs = allQuestions(adv);
+  eq(new Set(qs.map((q) => q.kind)), new Set(["mcq", "code_completion"]));
+  assert(qs.some((q) => q.kind === "mcq" && q.code.startsWith("print(")), "mcq keeps its snippet");
+  assert(qs.filter((q) => q.kind === "code_completion").every((q) => q.answers[0][0] === "abs" && q.options.length === 0));
+  const mission = s.model.calls.find((c) => c.label === "L1-M1")!;
+  const kinds = (mission.schema as { properties: { questions: { items: { properties: { kind: { enum: string[] } } } } } }).properties.questions.items.properties.kind.enum;
+  eq(kinds, ["mcq", "code_completion"], "the schema allows only programming kinds");
+  assert(mission.prompt.includes("Complete") || mission.prompt.includes("code_completion"));
+});
+
+Deno.test("language adventure: every chosen skill is practised and the voice is set", async () => {
+  const s = setup({ script: exerciseScript(parseRequest(FR)) });
+  const adv = await runRequest(s, FR);
+  eq([adv.category, adv.targetLanguage, adv.speechLang], ["language", "French", "fr-FR"]);
+  eq(validateAdventure(adv), []);
+  const qs = allQuestions(adv);
+  eq(new Set(qs.map((q) => q.skill)), new Set(FR.modes), "all six skills appear");
+  assert(qs.every((q) => q.kind !== "code_completion" && !q.code), "no code in a language adventure");
+  assert(qs.filter((q) => q.skill === "listening").every((q) => q.audioText.length > 5));
+  assert(qs.filter((q) => q.skill === "reading").every((q) => q.passage.length >= 40));
+});
+
+Deno.test("questions the player already answered are rejected and replaced", async () => {
+  const req = parseRequest(REQUEST);
+  const seenText = "Question L1-M1-2: which is right?";
+  const s = setup({ script: defaultScript(req) });
+  const adv = await runRequest(s, { ...REQUEST, history: [{ text: seenText.toUpperCase() + "!!", answer: "Right L1-M1-1" }] });
+  const texts = allQuestions(adv).map((q) => q.question);
+  assert(!texts.includes(seenText), "the answered question is not in the new adventure");
+  assert(texts.some((t) => t.startsWith("Question L1-M1-R1-")), "a replacement took its place");
+  eq(adv.levels[0].missions[0].questions.length, 4, "the mission is full again");
+  const replacement = s.model.calls.find((c) => c.label === "L1-M1-R1")!;
+  assert(replacement.prompt.includes(seenText) && replacement.prompt.includes("Write exactly 1 NEW"), replacement.prompt);
+  assert(s.model.calls.find((c) => c.label === "L1-M1")!.prompt.includes("<already_answered>"), "history is in the prompt");
+  assert(s.logs.some((l) => l.includes("rejected 1 repeated")), s.logs.join("\n"));
+});
+
+Deno.test("a second adventure on the same subject does not repeat the first one", async () => {
+  const req = parseRequest(REQUEST);
+  const s = setup({ script: defaultScript(req) });
+  const first = await runRequest(s, REQUEST);
+  const second = await runRequest(s, REQUEST); // the scripted model writes the same questions again
+  const before = new Set(allQuestions(first).map((q) => q.question));
+  const repeated = allQuestions(second).filter((q) => before.has(q.question));
+  eq(repeated.length, 0, "no question of the first adventure comes back");
+  eq(allQuestions(second).length, allQuestions(first).length, "every rejected question was replaced");
+  // Other subjects are not compared.
+  const other = await runRequest(s, { ...REQUEST, subject: "Chemistry" });
+  eq(s.model.calls.filter((c) => c.label.includes("-R")).length, 3 * 3, "only the same subject needed replacements");
+  eq(allQuestions(other).length, allQuestions(first).length);
+});
+
+Deno.test("repeats inside a level are replaced in the later mission", async () => {
+  const req = parseRequest(REQUEST);
+  const s = setup({
+    script: (r, n) => {
+      if (r.label === "L1-FINAL") {
+        const m = makeMission(5, r.label);
+        m.questions[0] = { ...makeMission(4, "L1-M2").questions[3] };
+        return m;
+      }
+      return defaultScript(req)(r, n);
+    },
+  });
+  const adv = await runRequest(s, REQUEST);
+  const final = adv.levels[0].finalChallenge.questions.map((q) => q.question);
+  assert(!final.includes("Question L1-M2-4: which is right?"), final.join("\n"));
+  assert(adv.levels[0].missions[1].questions.some((q) => q.question === "Question L1-M2-4: which is right?"), "the mission keeps it");
+  eq(final.length, 5);
+});
+
+Deno.test("when replacements keep repeating, a mission keeps the minimum or the level fails (retryable)", async () => {
+  const req = parseRequest(REQUEST);
+  const stubborn = (bad: number): Script => (r, n) => {
+    if (/-R\d$/.test(r.label)) return { questions: makeMission(4, "L1-M1").questions }; // always the same repeats
+    if (r.label === "L1-M2") {
+      const m = makeMission(4, r.label);
+      for (let i = 0; i < bad; i++) m.questions[i] = { ...makeMission(4, "L1-M1").questions[i] };
+      return m;
+    }
+    return defaultScript(req)(r, n);
+  };
+  const s = setup({ script: stubborn(1) });
+  const st = await s.call({ action: "start", request: REQUEST });
+  const ok = await s.call({ action: "level", generationId: st.body.generationId, levelIndex: 0 });
+  eq(ok.status, 200);
+  eq(s.store.levels.get(`${st.body.generationId}/0`)!.missions[1].questions.length, 3, "kept 3 of 4");
+  eq(s.model.calls.filter((c) => c.label.startsWith("L1-M2-R")).length, 2, "two replacement rounds");
+
+  const s2 = setup({ script: stubborn(2) });
+  const st2 = await s2.call({ action: "start", request: REQUEST });
+  const bad = await s2.call({ action: "level", generationId: st2.body.generationId, levelIndex: 0 });
+  eq([bad.status, bad.body.error.code, bad.body.error.retryable], [502, "ai_malformed", true]);
+  assert(bad.body.error.message.includes("repeating"), bad.body.error.message);
+  eq(s2.store.levels.size, 0, "nothing saved");
+});
+
+Deno.test("finalize drops repeats between levels written at the same time", async () => {
+  const s = setup();
+  const st = await s.call({ action: "start", request: REQUEST });
+  const id = st.body.generationId as string;
+  for (let i = 0; i < 3; i++) await s.call({ action: "level", generationId: id, levelIndex: i });
+  // Simulate two levels generated in parallel that wrote the same question.
+  const l0 = s.store.levels.get(`${id}/0`)!, l2 = s.store.levels.get(`${id}/2`)!;
+  l2.missions[0].questions[1] = structuredClone(l0.missions[0].questions[0]);
+  const fin = await s.call({ action: "finalize", generationId: id });
+  eq(fin.status, 200);
+  const adv = fin.body.adventure as Adventure;
+  eq(adv.levels[2].missions[0].questions.length, 3);
+  assert(s.logs.some((l) => l.includes("dropped 1 question")), s.logs.join("\n"));
+  eq(dropRepeats(adv.levels).dropped, 0, "nothing left to drop");
+});
+
+Deno.test("SeenQuestions compares history with the game's shortened text", () => {
+  const long = "Question about a very long topic " + "with many words ".repeat(30);
+  const seen = new SeenQuestions();
+  seen.addHistory(long.slice(0, 220), "");
+  assert(!seen.add({ question: long, options: ["a", "b", "c", "d"], correctAnswerIndex: 0 }), "long repeat detected");
+  assert(seen.add({ question: "Something else entirely: what is a volcano?", options: ["a", "b", "c", "d"], correctAnswerIndex: 0 }));
+  assert(!seen.add({ question: "Something else entirely: what is a volcano?", options: ["x", "b", "c", "d"], correctAnswerIndex: 0 }), "exact repeat");
 });

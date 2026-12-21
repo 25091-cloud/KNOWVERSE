@@ -71,10 +71,16 @@ export class UI {
       ...body);
   }
 
-  confirm(title: string, message: string, ok: string, onOk: () => void, danger = false) {
+  /** Is `el` inside the top-most panel (or is no panel open above it)? */
+  isTop(el: HTMLElement): boolean {
+    const top = this.stack[this.stack.length - 1];
+    return !!top && top.el.contains(el);
+  }
+
+  confirm(title: string, message: string, ok: string, onOk: () => void, danger = false, cancel = "Cancel") {
     this.openPanel(this.panel(title, [
       h("p", { class: "sub" }, message),
-      h("div", { class: "row end" }, button("Cancel", () => this.closePanel(), "btn secondary"), button(ok, () => { this.closePanel(); onOk(); }, danger ? "btn danger" : "btn")),
+      h("div", { class: "row end" }, button(cancel, () => this.closePanel(), "btn secondary", { autofocus: true, "data-test": "confirm-cancel" }), button(ok, () => { this.closePanel(); onOk(); }, danger ? "btn danger" : "btn", { "data-test": "confirm-ok" })),
     ], { close: false }));
   }
 

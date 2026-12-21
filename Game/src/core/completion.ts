@@ -4,8 +4,24 @@ import { evaluateAchievements, challengeFor, challengeValue, ensureToday, regist
 import { rewardDelta, type MissionReward } from "./progression";
 import { AdventureProgress, emptyRecord, type MissionRecord } from "./progress";
 import type { QuestSession } from "./quest";
-import { playerLevel, progressFor, type PlayerSave } from "./save";
-import { type Adventure, missionKey } from "./types";
+import { HISTORY_LIMIT, playerLevel, progressFor, type PlayerSave } from "./save";
+import { type Adventure, type Question, missionKey } from "./types";
+import { answerOf, fingerprint, questionContent } from "./dedupe";
+import { subjectKey } from "./learningModes";
+
+/** Adds answered questions to the history (once each) so new AI adventures avoid repeating them. */
+export function recordHistory(save: PlayerSave, adventure: Adventure, questions: Question[]) {
+  const key = subjectKey(adventure.subject, adventure.category, adventure.targetLanguage);
+  const known = new Set(save.questionHistory.map((e) => e.f));
+  for (const q of questions) {
+    const content = questionContent(q);
+    const f = fingerprint(content);
+    if (known.has(f)) continue;
+    known.add(f);
+    save.questionHistory.push({ f, k: key, t: content.slice(0, 220), a: answerOf(q).slice(0, 80) });
+  }
+  if (save.questionHistory.length > HISTORY_LIMIT) save.questionHistory.splice(0, save.questionHistory.length - HISTORY_LIMIT);
+}
 
 export interface MissionOutcome {
   attempt: MissionReward;
@@ -74,7 +90,13 @@ export function applyMission(save: PlayerSave, adventure: Adventure, session: Qu
   const daily = challengeFor(now);
   const dailyReady = challengeValue(daily, save.today) >= daily.target && !save.claimedRewards.includes(daily.key);
 
-  save.pendingSubmissions.push({ id: newId(), adventureId: adventure.id, missionKey: key, answers: session.originalAnswers(), createdAt: now.toISOString() });
+  const texts = session.textAnswers();
+  save.pendingSubmissions.push({
+    id: newId(), adventureId: adventure.id, missionKey: key, answers: session.originalAnswers(), createdAt: now.toISOString(),
+    ...(texts.some((t) => t !== null) ? { textAnswers: texts } : {}),
+  });
+  if (save.activeMission?.adventureId === adventure.id && save.activeMission.missionKey === key) save.activeMission = null;
+  recordHistory(save, adventure, mission.questions);
 
   const achievements = evaluateAchievements({
     save, regionsUnlocked: after.unlockedRegionCount, totalRegions: regionCount,

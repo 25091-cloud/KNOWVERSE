@@ -9,11 +9,40 @@
 // then one call per level (its missions and final challenge are generated in parallel), then a cheap finalize
 // that assembles, validates and stores the adventure. Progress is kept in the database, so a retried call
 // continues where the last one stopped and a level that is already written is not generated (or paid for) twice.
+//
+// Repeated questions are detected in code, not only discouraged in the prompt (dedupe.ts, shared with the game):
+// every new question is compared with the player's answered-question history, their earlier adventures on the same
+// subject, the other levels of this adventure and the rest of the level. Repeats are rejected and the model is asked
+// for replacements; finalize drops any repeat across levels that were written at the same time.
 
 import { AiError, type JsonGenerator } from "./ai.ts";
-import { missionPrompt, outlinePrompt } from "./prompts.ts";
-import { type Adventure, type GeneratedMission, type Level, type Mission, missionSchema, type Outline, outlineSchema } from "./schema.ts";
-import { buildMission, checkOutline, cleanText, type GenerationRequest, parseRequest, validateAdventure, ValidationError } from "./validate.ts";
+import { answerOf, isDuplicate, questionContent, type QuestionSignature, signature } from "./dedupe.ts";
+import { type Category, type GameQuestion, type QuestionKind, subjectKey } from "./modes.ts";
+import { missionPrompt, type MissionPromptInput, outlinePrompt, replacementPrompt } from "./prompts.ts";
+import {
+  type Adventure,
+  type GeneratedMission,
+  type GeneratedQuestion,
+  type Level,
+  type Mission,
+  missionSchemaFor,
+  type Outline,
+  outlineSchema,
+  type Question,
+  replacementSchemaFor,
+} from "./schema.ts";
+import {
+  buildMission,
+  checkOutline,
+  checkQuestion,
+  cleanText,
+  type GenerationRequest,
+  LIMITS,
+  type ModeContext,
+  parseRequest,
+  validateAdventure,
+  ValidationError,
+} from "./validate.ts";
 
 // ---------------------------------------------------------------- storage interface (store.ts implements it)
 
@@ -42,6 +71,14 @@ export interface Store {
   storeAdventure(userId: string, adventure: Adventure, adventureId: string): Promise<string>;
   getAdventureData(adventureId: string): Promise<Adventure | null>;
   markFinalized(id: string, adventureId: string): Promise<void>;
+  /** Questions (stored JSON) of the user's recent adventures that `match` accepts, other than `excludeId`. */
+  previousQuestions(userId: string, match: (a: AdventureKey) => boolean, excludeId: string): Promise<unknown[]>;
+}
+
+export interface AdventureKey {
+  subject: string;
+  category: string;
+  targetLanguage: string;
 }
 
 export class RateLimitedError extends Error {}
@@ -88,6 +125,82 @@ const OUTLINE_MAX_TOKENS = 16000;
 const MISSION_MAX_TOKENS = 16000;
 /** A failed mission is retried inside the same invocation only if at least this much time is left. */
 const RETRY_MIN_REMAINING_MS = 50_000;
+/** Replacements for repeated questions are requested only if at least this much time is left. */
+const REPLACE_MIN_REMAINING_MS = 30_000;
+const REPLACE_MAX_TOKENS = 8000;
+/** Rounds of replacement requests per level. */
+const REPLACE_ROUNDS = 2;
+/** The game's history keeps the first 220 characters of a question and 80 of its answer (Game/src/core/completion.ts). */
+const HISTORY_TEXT = 220, HISTORY_ANSWER = 80;
+
+// ---------------------------------------------------------------- repeated questions
+
+/** A stored question (or any question-like JSON) in the shape the shared dedupe code reads. */
+export function toGameQuestion(raw: unknown): GameQuestion | null {
+  if (!raw || typeof raw !== "object") return null;
+  const q = raw as Record<string, unknown>;
+  const s = (v: unknown) => (typeof v === "string" ? v : "");
+  const text = s(q.question) || s(q.text);
+  if (!text) return null;
+  return {
+    kind: (s(q.kind) || "mcq") as QuestionKind,
+    skill: s(q.skill),
+    text,
+    options: Array.isArray(q.options) ? q.options.map(s) : [],
+    correctAnswerIndex: typeof q.correctAnswerIndex === "number" ? q.correctAnswerIndex : -1,
+    code: s(q.code),
+    template: s(q.template),
+    passage: s(q.passage),
+    audioText: s(q.audioText),
+    answers: Array.isArray(q.answers) ? q.answers.map((a) => (Array.isArray(a) ? a.map(s) : [s(a)])) : [],
+  };
+}
+
+/** Everything a new question must not repeat. */
+export class SeenQuestions {
+  private full: QuestionSignature[] = [];
+  private history: QuestionSignature[] = [];
+
+  addHistory(text: string, answer: string) {
+    this.history.push(signature(text, answer));
+  }
+
+  /** Adds a question; returns false (and adds nothing) when it repeats one already seen. */
+  add(raw: unknown): boolean {
+    const q = toGameQuestion(raw);
+    if (!q) return true;
+    const content = questionContent(q), answer = answerOf(q);
+    const full = signature(content, answer);
+    const short = signature(content.slice(0, HISTORY_TEXT), answer.slice(0, HISTORY_ANSWER));
+    if (this.full.some((s) => isDuplicate(full, s)) || this.history.some((s) => isDuplicate(short, s))) return false;
+    this.full.push(full);
+    return true;
+  }
+}
+
+/** Drops questions that repeat an earlier one in the adventure, as long as each mission keeps the minimum. */
+export function dropRepeats(levels: Level[], minimum: number = LIMITS.questions[0]): { dropped: number; issues: string[] } {
+  const seen = new SeenQuestions();
+  let dropped = 0;
+  const issues: string[] = [];
+  levels.forEach((l, li) => {
+    for (const m of [...l.missions, l.finalChallenge]) {
+      const kept: Question[] = [];
+      m.questions.forEach((q, qi) => {
+        if (seen.add(q)) kept.push(q);
+        else if (m.questions.length - (qi - kept.length) - 1 >= minimum) dropped++;
+        else {
+          kept.push(q);
+          issues.push(`levels[${li}] ${m.title}: question ${qi + 1} repeats an earlier question`);
+        }
+      });
+      m.questions = kept;
+    }
+  });
+  return { dropped, issues };
+}
+
+const modeContext = (req: GenerationRequest): ModeContext => ({ category: req.category ?? "general", modes: req.modes ?? [] });
 
 /** Runs fn with an AbortSignal that fires when the invocation's time budget runs out. */
 async function withDeadline<T>(deadline: number, now: () => number, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
@@ -99,6 +212,9 @@ async function withDeadline<T>(deadline: number, now: () => number, fn: (signal:
     clearTimeout(timer);
   }
 }
+
+const missionLabel = (levelIndex: number, kind: "mission" | "final", missionIndex: number) =>
+  `L${levelIndex + 1}-${kind === "final" ? "FINAL" : `M${missionIndex + 1}`}`;
 
 // ---------------------------------------------------------------- handler
 
@@ -212,15 +328,16 @@ export function createHandler(deps: HandlerDeps): (req: Request) => Promise<Resp
         npcRole: level.missions[missionIndex].npcRole,
         expectedQuestions: request.questionsPerMission,
       };
-    const label = `L${levelIndex + 1}-${kind === "final" ? "FINAL" : `M${missionIndex + 1}`}`;
+    const label = missionLabel(levelIndex, kind, missionIndex);
     const prompt = missionPrompt({ req: request, outline, levelIndex, kind, missionIndex, questionCount: meta.expectedQuestions });
+    const schema = missionSchemaFor(request.category ?? "general", request.modes ?? []);
 
     for (let attempt = 1;; attempt++) {
       try {
         const generated = await withDeadline(deadline, nowMs, (signal) =>
-          generate({ label, prompt, schema: missionSchema, maxTokens: MISSION_MAX_TOKENS, signal })
+          generate({ label, prompt, schema, maxTokens: MISSION_MAX_TOKENS, signal })
         ) as GeneratedMission;
-        return buildMission(generated, { ...meta, path: label }, random);
+        return buildMission(generated, { ...meta, path: label }, random, modeContext(request));
       } catch (e) {
         const err = e instanceof ValidationError
           ? new AiError(502, "ai_malformed", "Some generated questions were invalid. Please try again.", true, `${label}: ${e.message}`)
@@ -232,6 +349,106 @@ export function createHandler(deps: HandlerDeps): (req: Request) => Promise<Resp
         }
         throw err;
       }
+    }
+  }
+
+  /** Everything the questions of this level must not repeat (history, earlier adventures, other levels). */
+  async function seenBefore(gen: GenerationRow, levelIndex: number): Promise<SeenQuestions> {
+    const request = gen.request;
+    const outline = gen.outline as Outline;
+    const seen = new SeenQuestions();
+    for (const h of request.history ?? []) seen.addHistory(h.text, h.answer);
+    const category = (request.category ?? "general") as Category;
+    const keys = new Set([request.subject, outline.subject].map((s) => subjectKey(s, category, request.targetLanguage ?? "")));
+    try {
+      const previous = await deps.store.previousQuestions(gen.userId, (a) => {
+        const c = (["programming", "language"].includes(a.category) ? a.category : "general") as Category;
+        return keys.has(subjectKey(a.subject, c, a.targetLanguage ?? ""));
+      }, gen.id);
+      previous.forEach((q) => seen.add(q));
+    } catch (e) {
+      // The history from the game still applies; earlier adventures are a second line of defence.
+      log(`previousQuestions failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    for (const [i, l] of await deps.store.listLevels(gen.id)) {
+      if (i === levelIndex) continue;
+      for (const m of [...l.missions, l.finalChallenge]) m.questions.forEach((q) => seen.add(q));
+    }
+    return seen;
+  }
+
+  /**
+   * Rejects questions that repeat something the player has seen (or another question of this level) and asks the
+   * model for new ones, up to REPLACE_ROUNDS times. A mission that cannot be refilled keeps fewer questions if it
+   * still has the minimum; otherwise the level fails with a retryable error.
+   */
+  async function replaceRepeats(
+    generate: JsonGenerator,
+    gen: GenerationRow,
+    levelIndex: number,
+    entries: Array<{ mission: Mission; kind: "mission" | "final"; index: number; expected: number }>,
+    deadline: number,
+  ): Promise<void> {
+    const request = gen.request;
+    const ctx = modeContext(request);
+    const seen = await seenBefore(gen, levelIndex);
+    const state = entries.map((e) => {
+      const kept: Question[] = [], rejected: Question[] = [];
+      for (const q of e.mission.questions) (seen.add(q) ? kept : rejected).push(q);
+      e.mission.questions = kept;
+      return { ...e, rejected };
+    });
+    const total = state.reduce((n, e) => n + e.rejected.length, 0);
+    if (!total) return;
+    log(`L${levelIndex + 1}: rejected ${total} repeated question(s); asking for replacements`);
+
+    for (let round = 1; round <= REPLACE_ROUNDS; round++) {
+      const short = state.filter((e) => e.mission.questions.length < e.expected);
+      if (!short.length || deadline - nowMs() < REPLACE_MIN_REMAINING_MS) break;
+      const replies = await Promise.all(short.map(async (e) => {
+        const missing = e.expected - e.mission.questions.length;
+        const skills = Array.from({ length: missing }, (_, i) => e.rejected[i % e.rejected.length]?.skill ?? "");
+        const input: MissionPromptInput = {
+          req: request, outline: gen.outline as Outline, levelIndex, kind: e.kind, missionIndex: e.index, questionCount: e.expected,
+        };
+        const label = `${missionLabel(levelIndex, e.kind, e.index)}-R${round}`;
+        try {
+          const reply = await withDeadline(deadline, nowMs, (signal) =>
+            generate({
+              label,
+              prompt: replacementPrompt(input, e.mission.questions.map((q) => q.question), e.rejected.map((q) => q.question), skills),
+              schema: replacementSchemaFor(ctx.category, ctx.modes),
+              maxTokens: REPLACE_MAX_TOKENS,
+              signal,
+            })
+          ) as { questions?: GeneratedQuestion[] };
+          return { e, label, questions: Array.isArray(reply?.questions) ? reply.questions : [] };
+        } catch (err) {
+          log(`${label}: replacement failed: ${err instanceof AiError ? err.detail ?? err.message : err}`);
+          return { e, label, questions: [] as GeneratedQuestion[] };
+        }
+      }));
+      for (const { e, label, questions } of replies) {
+        questions.forEach((g, i) => {
+          if (e.mission.questions.length >= e.expected) return;
+          const issues: string[] = [];
+          const q = checkQuestion(g, `${label}.questions[${i}]`, issues, random, ctx);
+          if (!q) log(`${label}: invalid replacement: ${issues.slice(0, 3).join("; ")}`);
+          else if (!seen.add(q)) e.rejected.push(q);
+          else e.mission.questions.push(q);
+        });
+      }
+    }
+
+    for (const e of state) {
+      if (e.mission.questions.length >= e.expected) continue;
+      const label = missionLabel(levelIndex, e.kind, e.index);
+      if (e.mission.questions.length >= LIMITS.questions[0]) {
+        log(`${label}: keeping ${e.mission.questions.length} of ${e.expected} questions after removing repeats`);
+        continue;
+      }
+      throw new AiError(502, "ai_malformed", "The AI kept repeating questions you have already answered. Please try again.", true,
+        `${label}: only ${e.mission.questions.length} new questions after replacing repeats`);
     }
   }
 
@@ -253,6 +470,11 @@ export function createHandler(deps: HandlerDeps): (req: Request) => Promise<Resp
       writeMission(generate, gen, levelIndex, "final", 0, deadline),
       ...plan.missions.map((_, j) => writeMission(generate, gen, levelIndex, "mission", j, deadline)),
     ]);
+    // Missions first, then the final challenge: a repeat inside the level is replaced in the later one.
+    await replaceRepeats(generate, gen, levelIndex, [
+      ...missions.map((mission, j) => ({ mission, kind: "mission" as const, index: j, expected: gen.request.questionsPerMission })),
+      { mission: finalChallenge, kind: "final" as const, index: 0, expected: gen.request.finalQuestions },
+    ], deadline);
     const built: Level = {
       id: levelIndex + 1,
       title: plan.title,
@@ -291,9 +513,16 @@ export function createHandler(deps: HandlerDeps): (req: Request) => Promise<Resp
       source: "ai",
       createdAt: nowDate().toISOString(),
       learningObjectives: outline.learningObjectives,
+      category: request.category ?? "general",
+      modes: [...(request.modes ?? [])],
+      targetLanguage: request.targetLanguage ?? "",
+      speechLang: request.speechLang ?? "",
       levels: outline.levels.map((_, i) => saved.get(i) as Level),
     };
-    const issues = validateAdventure(adventure);
+    // Levels written at the same time could not see each other: drop any repeat between them.
+    const repeats = dropRepeats(adventure.levels);
+    if (repeats.dropped) log(`finalize ${gen.id}: dropped ${repeats.dropped} question(s) repeated across levels`);
+    const issues = [...repeats.issues, ...validateAdventure(adventure)];
     if (issues.length) {
       await deps.store.failGeneration(gen.id, "validation: " + issues.slice(0, 10).join("; "), false);
       log(`finalize ${gen.id}: validation failed: ${issues.slice(0, 10).join("; ")}`);

@@ -34,6 +34,7 @@ export class SaveStore {
 export class Library {
   private items = new Map<string, Adventure>();
   private deleted = new Set<string>();
+  private frozen = false;
 
   constructor(private readonly kv: KeyValueStore = storage()) {
     try {
@@ -63,7 +64,15 @@ export class Library {
   confirmDeleted(id: string) { this.deleted.delete(id); this.persist(); }
   get count() { return this.items.size; }
 
+  /** Removes the local copy (reset / new game). Nothing is written afterwards until the page reloads. */
+  clearLocal() {
+    this.frozen = true;
+    this.kv.removeItem(LIB_KEY);
+    this.kv.removeItem(DELETED_KEY);
+  }
+
   private persist() {
+    if (this.frozen) return;
     try {
       this.kv.setItem(LIB_KEY, JSON.stringify([...this.items.values()].map(serializeAdventure)));
       this.kv.setItem(DELETED_KEY, JSON.stringify([...this.deleted]));

@@ -1,0 +1,162 @@
+{
+ "id": "22222222-3333-4444-8555-666666666666",
+ "schemaVersion": 1,
+ "title": "Python Quest",
+ "subject": "Python basics",
+ "difficulty": "Medium",
+ "description": "Learn Python by doing.",
+ "language": "English",
+ "currentKnowledge": "Beginner",
+ "targetLevel": "Elementary",
+ "source": "ai",
+ "createdAt": "2026-12-20T00:00:00.000Z",
+ "learningObjectives": [
+  "Write loops and functions"
+ ],
+ "category": "programming",
+ "modes": [
+  "mcq",
+  "code"
+ ],
+ "targetLanguage": "Python",
+ "speechLang": "",
+ "levels": [
+  {
+   "id": 1,
+   "title": "First Steps",
+   "description": "Loops and functions",
+   "topics": [
+    "loops",
+    "functions"
+   ],
+   "missions": [
+    {
+     "id": 1,
+     "title": "The Looping Path",
+     "description": "Loops and functions.",
+     "npc": {
+      "name": "Coda",
+      "role": "Scribe",
+      "greeting": "Welcome, traveller!",
+      "offer": "Shall we practise?",
+      "completion": "Excellent work!"
+     },
+     "questions": [
+      {
+       "kind": "mcq",
+       "skill": "mcq",
+       "question": "What does this code print?",
+       "options": [
+        "6",
+        "123",
+        "Error",
+        "None"
+       ],
+       "correctAnswerIndex": 0,
+       "explanation": "sum() adds the numbers 1 + 2 + 3 = 6.",
+       "difficulty": "Easy",
+       "xpReward": 10,
+       "code": "nums = [1, 2, 3]\nprint(sum(nums))"
+      },
+      {
+       "kind": "code_completion",
+       "skill": "code",
+       "question": "Complete the loop so it prints 0 to 4.",
+       "template": "for i in ___(5):\n    print(i)",
+       "answers": [
+        [
+         "range"
+        ]
+       ],
+       "options": [],
+       "correctAnswerIndex": -1,
+       "explanation": "range(5) yields 0, 1, 2, 3, 4.",
+       "difficulty": "Medium",
+       "xpReward": 20
+      },
+      {
+       "kind": "code_completion",
+       "skill": "code",
+       "question": "Define a function named greet that takes one parameter.",
+       "template": "___ greet(___):\n    return 'Hi ' + name",
+       "answers": [
+        [
+         "def"
+        ],
+        [
+         "name"
+        ]
+       ],
+       "options": [],
+       "correctAnswerIndex": -1,
+       "explanation": "Functions start with def; the parameter used in the body is name.",
+       "difficulty": "Medium",
+       "xpReward": 20
+      }
+     ]
+    }
+   ],
+   "finalChallenge": {
+    "title": "Trial of Code",
+    "description": "Prove your skills.",
+    "npc": {
+     "name": "Warden Byte",
+     "role": "Guardian",
+     "greeting": "Welcome, traveller!",
+     "offer": "Shall we practise?",
+     "completion": "Excellent work!"
+    },
+    "questions": [
+     {
+      "kind": "mcq",
+      "skill": "mcq",
+      "question": "Which keyword leaves a loop early?",
+      "options": [
+       "break",
+       "stop",
+       "exit",
+       "return loop"
+      ],
+      "correctAnswerIndex": 0,
+      "explanation": "break ends the nearest enclosing loop.",
+      "difficulty": "Easy",
+      "xpReward": 10,
+      "code": "for x in items:\n    if x < 0:\n        ???"
+     },
+     {
+      "kind": "code_completion",
+      "skill": "code",
+      "question": "Make the list comprehension return the squares.",
+      "template": "squares = [x ___ 2 for x in nums]",
+      "answers": [
+       [
+        "**"
+       ]
+      ],
+      "options": [],
+      "correctAnswerIndex": -1,
+      "explanation": "** is the power operator in Python.",
+      "difficulty": "Medium",
+      "xpReward": 20
+     },
+     {
+      "kind": "code_completion",
+      "skill": "code",
+      "question": "Check whether the key exists in the dictionary.",
+      "template": "if 'age' ___ person:\n    print(person['age'])",
+      "answers": [
+       [
+        "in"
+       ]
+      ],
+      "options": [],
+      "correctAnswerIndex": -1,
+      "explanation": "The in operator tests membership in a dict's keys.",
+      "difficulty": "Medium",
+      "xpReward": 20
+     }
+    ]
+   }
+  }
+ ]
+}

@@ -5,6 +5,7 @@ import "@fontsource/nunito/900.css";
 import "@fontsource/cairo/600.css";
 import "@fontsource/cairo/800.css";
 import "./ui/styles.css";
+import { Capacitor } from "@capacitor/core";
 import { Game } from "./game/game";
 
 /** three.js r163+ renders with WebGL 2 only, so WebGL 1 devices get the friendly message instead of a crash. */
@@ -24,11 +25,11 @@ if (!webglAvailable()) {
   const game = new Game(canvas, ui);
   void game.boot();
   // Android hardware back button → same as Escape (close panel / pause). Ignored on the web.
-  void import("@capacitor/core").then(async ({ Capacitor }) => {
-    if (!Capacitor.isNativePlatform()) return;
-    const { App } = await import("@capacitor/app");
-    await App.addListener("backButton", () => game.back());
-    await App.addListener("pause", () => game.persist());
-  }).catch(() => undefined);
+  if (Capacitor.isNativePlatform()) {
+    void import("@capacitor/app").then(async ({ App }) => {
+      await App.addListener("backButton", () => game.back());
+      await App.addListener("pause", () => game.persist());
+    }).catch(() => undefined);
+  }
   (window as unknown as { knowverse: Game }).knowverse = game;
 }

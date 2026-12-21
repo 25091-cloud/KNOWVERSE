@@ -5,8 +5,45 @@ TypeScript, and it runs on Android (through Capacitor) and in any modern browser
 backend, rules and starter adventure as the Unity version in the repository root.
 
 You explore Lumen Village, the Whispering Forest, Silverstream Crossing, the Astral Academy and the Temple of
-Echoes. Villagers give you missions made of multiple-choice questions. Every new region stays sealed behind
-a barrier until you pass the final challenge of the level before it. Visiting a region never unlocks it.
+Echoes. Villagers give you missions made of exercises: multiple-choice questions, code to complete, gap fills,
+reading, listening and speaking. Every new region stays sealed behind a barrier until you pass the final
+challenge of the level before it. Visiting a region never unlocks it.
+
+### Learning modes
+
+The AI World Creator detects what kind of subject you typed and offers the modes that fit it:
+
+| Subject | Question | Modes |
+|---|---|---|
+| A programming language (Python, Java, JavaScript, C++, C#, PHP…) | What do you want to practice? (one choice) | MCQ · Complete the Code · Both |
+| A natural language (English, French, Spanish, German, Arabic…) | What do you want to learn? (one or more) | Writing · Speaking · Reading · Listening · Grammar · Vocabulary · All skills |
+| Anything else (The Solar System, History…) | – | Multiple-choice questions |
+
+You can override the detected category. Programming and language exercises are never mixed: the game and the
+server both reject an adventure that contains an exercise outside the chosen modes. Typed answers (code, gap
+fills, speaking) are graded by comparison in the game and again on the server. Code is never executed.
+Listening uses text-to-speech and speaking uses speech recognition; where the device has neither, the text is
+shown and you can type the phrase.
+
+### Missions are never lost
+
+- Progress is saved after every answer. Close the game at any point and the main menu offers
+  **Continue mission** at exactly the same question (with the feedback still open if you closed it there).
+- The ⏸ button, Esc or the Android back button pause a mission: **Resume**, **Save & leave** (continue later from
+  the quest tracker, the pause menu or the main menu) or **Cancel mission** (asks first; only that attempt is
+  discarded, never your XP, level, completed missions or achievements).
+- Starting a different mission while one is saved asks whether to continue the saved one or discard it.
+- **New game** in the main menu explains what happens first. An email account is signed out and keeps its
+  progress on the server. Guest progress is deleted only after you tick a confirmation, and you are offered to
+  save it with an email first. Settings are kept.
+
+### No repeated questions
+
+Every answered question is stored (a fingerprint of its normalized content plus a short copy). New adventures
+on the same subject send that history to the server, which also reads your previous adventures on the subject.
+The Edge Function rejects exact and near duplicates (same fingerprint, or trigram similarity ≥ 0.82 with the
+same numbers, or the same specific answer with similar wording) and asks the AI for replacements. It does not
+rely on the prompt alone.
 
 | | |
 |---|---|
@@ -168,6 +205,25 @@ needs the same keystore for every update.
 
 The icon and splash screens come from `public/icon.svg`. Run `node tools/android-assets.mjs` to regenerate them.
 
+### Shared code with the server
+
+The mode rules, answer checking and duplicate detection live in `src/core/learningModes.ts`, `answers.ts` and `dedupe.ts`. The Edge
+Function has generated copies (`modes.ts`, `answers.ts`, `dedupe.ts`). After changing one of the game files run:
+
+```bash
+npm run sync-server
+```
+
+A Deno test fails if the copies differ. The SQL grader (`kv_check_answer` in migration
+`20261220000007_knowverse_learning_modes.sql`) uses the same normalization; `tests/parity.test.ts` compares the
+two against a local Postgres when `KV_PARITY_DB` is set.
+
+A second live test generates small Python and French adventures on the real project and submits typed answers:
+
+```bash
+node e2e/live-modes.mjs
+```
+
 ## 5. Backend and keys
 
 The game talks to the Supabase project `ccczjrpopdijadzxucic`. Its URL and **publishable** key are in
@@ -197,7 +253,7 @@ Game/
     actors/             heroes, animated characters, NPC behaviour, quest markers, the player controller
     game/               the game loop and modes, the quest director, local save and adventure library
     backend/            Supabase auth, cloud sync, the AI generator client
-    audio/              sound effects, generated music and ambience
+    audio/              sound effects, generated music and ambience, text-to-speech and speech recognition
     ui/                 HUD, minimap, menus, dialogue, quiz, results, map, profile, creator, settings
     data/               the starter adventure (the same content as on the server)
   public/               Kenney models and sounds (CC0), icon, CREDITS.md

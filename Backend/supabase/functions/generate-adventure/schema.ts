@@ -47,7 +47,7 @@ export const outlineSchema = object({
   },
 });
 
-/** Step 2: the full content of one mission or final challenge. */
+/** Step 2: the full content of one mission or final challenge (general topics: multiple choice only). */
 export const missionSchema = object({
   description: str,
   npc: object({
@@ -66,6 +66,52 @@ export const missionSchema = object({
     }),
   },
 });
+
+/** Question kinds each learning mode may use (the same table as MODES in modes.ts). */
+function kindsFor(modes: readonly string[]): string[] {
+  const table: Record<string, string[]> = {
+    mcq: ["mcq"], code: ["code_completion"], writing: ["fill_blank"], speaking: ["speaking"],
+    reading: ["mcq"], listening: ["mcq"], grammar: ["mcq", "fill_blank"], vocabulary: ["mcq", "fill_blank"],
+  };
+  return [...new Set(modes.flatMap((m) => table[m] ?? []))];
+}
+
+/**
+ * One exercise of a programming or language adventure. The enums allow only the kinds and skills the player chose,
+ * so the model cannot mix programming and natural-language exercises. Every field is required (some providers need
+ * that); fields a kind does not use are empty.
+ */
+export function exerciseSchema(modes: readonly string[]) {
+  return object({
+    skill: { type: "string", enum: [...modes] },
+    kind: { type: "string", enum: kindsFor(modes) },
+    question: str,
+    code: str,
+    passage: str,
+    audioText: str,
+    template: str,
+    blanks: { type: "array", items: object({ accepted: strList }) },
+    options: strList,
+    correctAnswerIndex: { type: "integer" },
+    explanation: str,
+    difficulty: { type: "string", enum: ["Easy", "Medium", "Hard"] },
+  });
+}
+
+/** The mission schema for a request: the classic multiple-choice one for general topics, else with exercises. */
+export function missionSchemaFor(category: string, modes: readonly string[]) {
+  if (category === "general" || !modes.length) return missionSchema;
+  return object({
+    description: str,
+    npc: object({ greeting: str, offer: str, completion: str }),
+    questions: { type: "array", items: exerciseSchema(modes) },
+  });
+}
+
+/** Replacement questions for ones rejected as repeats. */
+export function replacementSchemaFor(category: string, modes: readonly string[]) {
+  return object({ questions: missionSchemaFor(category, modes).properties.questions });
+}
 
 // ---------------------------------------------------------------- TypeScript shapes
 
@@ -100,6 +146,14 @@ export interface GeneratedQuestion {
   correctAnswerIndex: number;
   explanation: string;
   difficulty: "Easy" | "Medium" | "Hard";
+  // Programming and language adventures only:
+  skill?: string;
+  kind?: string;
+  code?: string;
+  passage?: string;
+  audioText?: string;
+  template?: string;
+  blanks?: Array<{ accepted: string[] }>;
 }
 
 export interface GeneratedMission {
@@ -108,8 +162,22 @@ export interface GeneratedMission {
   questions: GeneratedQuestion[];
 }
 
-// The stored / game format (matches Assets/Scripts/Core/Data/AdventureCodec.cs).
-export interface Question extends GeneratedQuestion {
+// The stored / game format (Game/src/core/adventure.ts serializeAdventure; general adventures also match the Unity
+// AdventureCodec.cs, which ignores the extra fields).
+export interface Question {
+  kind: string;
+  skill: string;
+  question: string;
+  options: string[];
+  correctAnswerIndex: number;
+  code: string;
+  template: string;
+  passage: string;
+  audioText: string;
+  /** Accepted answers per blank (typed kinds); empty for multiple choice. */
+  answers: string[][];
+  explanation: string;
+  difficulty: "Easy" | "Medium" | "Hard";
   xpReward: number;
 }
 
@@ -150,5 +218,9 @@ export interface Adventure {
   source: string;
   createdAt: string;
   learningObjectives: string[];
+  category?: string;
+  modes?: string[];
+  targetLanguage?: string;
+  speechLang?: string;
   levels: Level[];
 }

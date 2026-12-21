@@ -2,7 +2,38 @@
 import { levelFromXp } from "./progression";
 import { emptyRecord, type MissionRecord } from "./progress";
 
-export interface PendingSubmission { id: string; adventureId: string; missionKey: string; answers: number[]; createdAt: string }
+import type { SessionSnapshot } from "./quest";
+
+export interface PendingSubmission {
+  id: string; adventureId: string; missionKey: string; answers: number[];
+  /** Typed answers per question (null for multiple choice); omitted for all-MCQ missions. */
+  textAnswers?: (string[] | null)[];
+  createdAt: string;
+}
+
+/** A mission in progress, saved after every answer so it can be resumed exactly after the game is closed. */
+export interface SavedMission extends SessionSnapshot {
+  adventureId: string;
+  missionKey: string;
+  /** Number of questions when it was saved (a changed mission is not resumed). */
+  questionCount: number;
+  startedAt: string;
+  updatedAt: string;
+}
+
+/** A question the player has answered: used to ask the AI for new questions instead of repeats. */
+export interface HistoryEntry {
+  /** Fingerprint of the normalized question content (dedupe.ts). */
+  f: string;
+  /** Subject key (learningModes.subjectKey). */
+  k: string;
+  /** The question content, shortened. */
+  t: string;
+  /** The correct answer, shortened. */
+  a: string;
+}
+
+export const HISTORY_LIMIT = 600;
 export interface DailyStats { day: string; missions: number; correct: number; perfect: number }
 
 export interface Settings {
@@ -37,9 +68,11 @@ export interface PlayerSave {
   pendingAchievements: string[];
   seenTutorial: boolean;
   settings: Settings;
+  activeMission: SavedMission | null;
+  questionHistory: HistoryEntry[];
 }
 
-export const SAVE_VERSION = 1;
+export const SAVE_VERSION = 2;
 
 export const defaultSettings = (): Settings => ({ quality: "auto", music: 0.5, sfx: 0.9, camSensitivity: 1, invertY: false, showFps: false });
 
@@ -49,7 +82,7 @@ export function newSave(): PlayerSave {
     currentStreak: 0, bestStreak: 0, lastLearningDay: "", dailyCompleted: 0, activeAdventureId: "",
     today: { day: "", missions: 0, correct: 0, perfect: 0 }, claimedRewards: [], completedAdventures: [],
     achievements: {}, progress: {}, pendingSubmissions: [], pendingClaims: [], pendingAchievements: [],
-    seenTutorial: false, settings: defaultSettings(),
+    seenTutorial: false, settings: defaultSettings(), activeMission: null, questionHistory: [],
   };
 }
 
@@ -97,6 +130,20 @@ export function parseSave(json: string): PlayerSave {
   const achievements: Record<string, string> = {};
   for (const [k, v] of Object.entries(rec(o.achievements))) achievements[k] = str(v);
   const pending = Array.isArray(o.pendingSubmissions) ? o.pendingSubmissions : [];
+  const texts = (v: unknown): (string[] | null)[] => (Array.isArray(v) ? v.map((t) => (Array.isArray(t) ? t.map((x) => str(x)) : null)) : []);
+  const am = rec(o.activeMission);
+  const activeMission: SavedMission | null = typeof am.missionKey === "string" && typeof am.adventureId === "string" && Array.isArray(am.answers)
+    ? {
+      adventureId: str(am.adventureId), missionKey: str(am.missionKey), seed: num(am.seed, 1) >>> 0, index: num(am.index, 0, 0),
+      state: am.state === "showingFeedback" ? "showingFeedback" : "awaitingAnswer",
+      answers: (am.answers as unknown[]).map((a) => num(a, -1)), texts: texts(am.texts),
+      correct: Array.isArray(am.correct) ? am.correct.map((c) => c === true) : [],
+      questionCount: num(am.questionCount, 0, 0), startedAt: str(am.startedAt), updatedAt: str(am.updatedAt),
+    }
+    : null;
+  const history = (Array.isArray(o.questionHistory) ? o.questionHistory : []).map(rec)
+    .filter((e) => typeof e.f === "string" && typeof e.k === "string")
+    .map((e) => ({ f: str(e.f), k: str(e.k), t: str(e.t).slice(0, 220), a: str(e.a).slice(0, 80) })).slice(-HISTORY_LIMIT);
   return {
     version: SAVE_VERSION,
     username: str(o.username).slice(0, 24), heroId: str(o.heroId),
@@ -108,11 +155,13 @@ export function parseSave(json: string): PlayerSave {
     pendingSubmissions: pending.map(rec).filter((p) => typeof p.id === "string" && typeof p.missionKey === "string").map((p) => ({
       id: str(p.id), adventureId: str(p.adventureId), missionKey: str(p.missionKey),
       answers: Array.isArray(p.answers) ? p.answers.map((a) => num(a, -1)) : [], createdAt: str(p.createdAt),
+      ...(Array.isArray(p.textAnswers) ? { textAnswers: texts(p.textAnswers) } : {}),
     })),
     pendingClaims: strs(o.pendingClaims), pendingAchievements: strs(o.pendingAchievements), seenTutorial: bool(o.seenTutorial),
     settings: {
       quality, music: num(st.music, ds.music, 0, 1), sfx: num(st.sfx, ds.sfx, 0, 1),
       camSensitivity: num(st.camSensitivity, ds.camSensitivity, 0.4, 2), invertY: bool(st.invertY), showFps: bool(st.showFps),
     },
+    activeMission, questionHistory: history,
   };
 }

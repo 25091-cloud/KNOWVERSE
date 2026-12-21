@@ -13,16 +13,18 @@ import { Npc } from "../actors/npc";
 import { Character, CHARACTER_MODEL } from "../actors/character";
 import { GUARDIAN_PALETTE, HEROES, heroById, NPC_PALETTES } from "../actors/heroes";
 import { AudioManager } from "../audio/audio";
+import { Speech } from "../audio/speech";
 import { Auth } from "../backend/auth";
 import { CloudSync } from "../backend/sync";
-import { AdventureGenerator, GenerationError, type GenerationProgress } from "../backend/generator";
+import { AdventureGenerator, GenerationError, MAX_HISTORY, type GenerationProgress, type HistoryItem } from "../backend/generator";
 import { applyMission, claimDaily, openChest, type MissionOutcome } from "../core/completion";
 import { challengeFor, challengeValue, ensureToday, evaluateAchievements, visibleStreak, type AchievementDef } from "../core/learning";
 import { cumulativeXpForLevel, xpToNextLevel } from "../core/progression";
 import { QuestSession, type AnswerFeedback } from "../core/quest";
-import type { AdventureRequest } from "../core/request";
-import { playerLevel, progressFor, type PlayerSave, type Settings } from "../core/save";
-import type { Adventure, Mission } from "../core/types";
+import { requestBody, type AdventureRequest } from "../core/request";
+import { newSave, playerLevel, progressFor, type PlayerSave, type SavedMission, type Settings } from "../core/save";
+import { findMission, missionKey, type Adventure, type Mission } from "../core/types";
+import { subjectKey } from "../core/learningModes";
 import { UI } from "../ui/ui";
 import { Hud } from "../ui/hud";
 import { Screens } from "../ui/screens";
@@ -50,6 +52,7 @@ export class Game {
   readonly input: Input;
   readonly rig: CameraRig;
   readonly audio = new AudioManager();
+  readonly speech = new Speech();
   readonly auth = new Auth();
   readonly saveStore = new SaveStore();
   readonly library = new Library();
@@ -70,8 +73,11 @@ export class Game {
   selectedHero = HEROES[0].id;
   keyHandler: ((code: string) => boolean) | null = null;
   generation: AbortController | null = null;
+  /** Set while local data is being wiped, so the pagehide auto-save cannot write the old save back. */
+  private resetting = false;
 
   private lineup: Character[] = [];
+  private sessionStartedAt = "";
   private last = performance.now();
   private elapsed = 0;
   private fps = { acc: 0, frames: 0, text: "" };
@@ -118,7 +124,7 @@ export class Game {
       this.spawnNpcs();
       this.hud = new Hud(this.ui.hudLayer, {
         onMap: () => this.screens.openMap(), onMenu: () => this.screens.openPause(), onProfile: () => this.screens.openProfile(),
-        onInteract: () => this.input.pressInteract(), onJump: () => this.input.pressJump(), onClaimDaily: () => this.claimDaily(),
+        onInteract: () => this.input.pressInteract(), onJump: () => this.input.pressJump(), onClaimDaily: () => this.claimDaily(), onResume: () => this.resumeMission(),
       });
       this.bindAdventure(this.save.activeAdventureId, true);
       loading.progress(1);
@@ -188,6 +194,7 @@ export class Game {
     if (!this.library.remove(id)) return;
     if (this.save.activeAdventureId === id) this.bindAdventure(STARTER.id, true);
     delete this.save.progress[id];
+    if (this.save.activeMission?.adventureId === id) this.save.activeMission = null;
     this.persist();
     this.sync.request();
   }
@@ -256,7 +263,7 @@ export class Game {
     this.lineup = [];
   }
 
-  enterWorld() {
+  enterWorld(intro = true) {
     this.mode = "play";
     this.ui.setScreen(null);
     this.ui.hudLayer.classList.remove("hidden");
@@ -265,6 +272,7 @@ export class Game {
     this.rig.snap(this.player.position, this.player.heading + Math.PI);
     this.updateInputEnabled();
     this.currentRegion = -2;
+    if (!intro) return;
     const obj = this.director.objective();
     const showBanner = () => this.ui.banner(this.adventure.title, obj.levelTitle);
     if (!this.save.seenTutorial) {
@@ -279,7 +287,8 @@ export class Game {
   }
 
   private shortcut(code: string): boolean {
-    if (this.keyHandler?.(code)) return true;
+    // Quiz / results keys only while those screens are up (a stale handler must never swallow Space or Esc).
+    if ((this.mode === "quiz" || this.mode === "results") && this.keyHandler?.(code)) return true;
     if (code === "Escape") {
       if (this.ui.panelOpen) { if (this.ui.topClosable) this.ui.closePanel(); return true; }
       if (this.mode === "dialogue") { this.closeDialogue(); return true; }
@@ -343,34 +352,140 @@ export class Game {
 
   // ------------------------------------------------------------------------------------------ quiz
 
-  startMission(mission: Mission) {
+  /**
+   * Starts a mission. An unfinished saved attempt of the same mission is resumed unless `fresh` is set; a saved
+   * attempt of another mission is never overwritten silently: the player chooses to continue it or discard it.
+   */
+  startMission(mission: Mission, fresh = false) {
+    const saved = this.save.activeMission;
+    if (saved && !fresh) {
+      const same = saved.adventureId === this.adventure.id && saved.missionKey === missionKey(mission);
+      if (same && this.resumeMission()) return;
+      if (!same) { this.screens.missionConflict(mission); return; }
+    }
+    if (saved && fresh && saved.adventureId === this.adventure.id && saved.missionKey === missionKey(mission)) this.save.activeMission = null;
     this.session = new QuestSession(mission, (Date.now() ^ (Math.random() * 0x7fffffff)) >>> 0);
     this.session.start();
+    this.sessionStartedAt = new Date().toISOString();
+    this.saveMissionProgress();
+    this.openQuiz();
+  }
+
+  private openQuiz() {
     this.mode = "quiz";
     this.ui.setOverlay(null);
+    this.ui.closeAllPanels();
     this.ui.openPanel(this.screens.quiz(), { closable: false });
     this.updateInputEnabled();
   }
 
+  /** The saved unfinished mission and where it belongs, or null when there is none or it no longer fits. */
+  savedMission(): { saved: SavedMission; adventure: Adventure; mission: Mission } | null {
+    const saved = this.save.activeMission;
+    if (!saved) return null;
+    const adventure = this.library.get(saved.adventureId);
+    const mission = adventure ? findMission(adventure, saved.missionKey) : null;
+    if (!adventure || !mission || mission.questions.length !== saved.questionCount) return null;
+    return { saved, adventure, mission };
+  }
+
+  /** Continues the saved mission exactly where it stopped (switching adventure and entering the world if needed). */
+  resumeMission(): boolean {
+    const found = this.savedMission();
+    const session = found ? QuestSession.restore(found.mission, found.saved) : null;
+    if (!found || !session) {
+      // Keep a save whose adventure has simply not been downloaded yet; drop one that can never be restored.
+      if (this.save.activeMission && (this.library.has(this.save.activeMission.adventureId) || found)) {
+        this.save.activeMission = null;
+        this.persist();
+        this.ui.toast("Your saved mission could not be restored because its adventure changed.", "⚠️");
+      } else if (this.save.activeMission) this.ui.toast("That mission's adventure is not on this device yet. Sign in and sync, then try again.", "⚠️");
+      return false;
+    }
+    if (found.adventure.id !== this.adventure.id) this.bindAdventure(found.adventure.id, true);
+    if (this.mode === "menu" || this.mode === "hero" || this.mode === "loading") {
+      void this.audio.unlock().then(() => this.audio.startMusic());
+      this.clearLineup();
+      this.enterWorld(false);
+    }
+    if (this.talkingTo && this.talkingTo.missions.every((m) => missionKey(m) !== found.saved.missionKey)) this.closeDialogueUi();
+    this.session = session;
+    this.sessionStartedAt = found.saved.startedAt || new Date().toISOString();
+    this.openQuiz();
+    this.ui.toast(`Welcome back! Question ${session.index + 1} of ${session.count}.`, "▶️");
+    return true;
+  }
+
+  /** Writes the running mission to the save (called after every answer, so closing the game loses nothing). */
+  private saveMissionProgress() {
+    const s = this.session;
+    const snap = s?.snapshot();
+    if (!s || !snap) return;
+    this.save.activeMission = {
+      ...snap, adventureId: this.adventure.id, missionKey: missionKey(s.mission), questionCount: s.count,
+      startedAt: this.sessionStartedAt, updatedAt: new Date().toISOString(),
+    };
+    this.persist();
+  }
+
   answer(displayIndex: number): AnswerFeedback | null {
-    if (!this.session || this.session.state !== "awaitingAnswer") return null;
-    const fb = this.session.answer(displayIndex);
+    if (!this.session || this.session.state !== "awaitingAnswer" || this.session.question?.kind !== "mcq") return null;
+    return this.afterAnswer(this.session.answer(displayIndex));
+  }
+
+  /** Typed answers (one value per blank; speaking: the transcript or typed phrase). */
+  answerText(values: string[]): AnswerFeedback | null {
+    if (!this.session || this.session.state !== "awaitingAnswer" || this.session.question?.kind === "mcq") return null;
+    return this.afterAnswer(this.session.answerText(values));
+  }
+
+  private afterAnswer(fb: AnswerFeedback): AnswerFeedback {
+    this.saveMissionProgress();
     this.audio.chime(fb.correct ? "correct" : "wrong");
-    if (fb.correct && this.talkingTo) this.talkingTo.character.play("emote-yes");
-    if (!fb.correct && this.talkingTo) this.talkingTo.character.play("emote-no");
+    if (this.talkingTo) this.talkingTo.character.play(fb.correct ? "emote-yes" : "emote-no");
     return fb;
   }
 
   /** Next question, or the results when the mission is over. */
   next() {
-    if (!this.session) return;
-    if (this.session.next()) { this.ui.openPanel(this.screens.quiz(), { closable: false, replace: true }); return; }
+    if (!this.session || this.session.state !== "showingFeedback") return;
+    this.speech.stopSpeaking();
+    if (this.session.next()) {
+      this.saveMissionProgress();
+      this.ui.openPanel(this.screens.quiz(), { closable: false, replace: true });
+      return;
+    }
     this.finishMission();
   }
 
-  quitMission() {
+  /** Pause menu → "Save & leave": keeps the saved attempt and returns to the world. */
+  leaveMission() {
+    if (!this.session) return;
+    this.saveMissionProgress();
+    this.endQuizUi();
+    this.ui.toast("Mission saved. Continue it any time from the quest tracker or the main menu.", "💾");
+  }
+
+  /** Pause menu → "Cancel mission" (after a confirmation): discards this attempt and goes back to the mission offer. */
+  cancelMission() {
+    const s = this.session;
+    if (s && this.save.activeMission?.missionKey === missionKey(s.mission) && this.save.activeMission.adventureId === this.adventure.id) {
+      this.save.activeMission = null;
+      this.persist();
+    }
+    const npc = this.talkingTo;
+    this.endQuizUi(!!npc);
+    if (npc) this.openDialogue(npc);
+    this.ui.toast("Mission cancelled. Your other progress is safe.", "↩️");
+  }
+
+  private endQuizUi(keepNpc = false) {
     this.session = null;
+    this.keyHandler = null;
+    this.speech.stopSpeaking();
+    this.speech.cancelListening();
     this.ui.closeAllPanels();
+    if (keepNpc) { this.mode = "play"; this.updateInputEnabled(); return; }
     if (this.talkingTo) this.closeDialogue(); else { this.mode = "play"; this.updateInputEnabled(); }
   }
 
@@ -397,7 +512,8 @@ export class Game {
     const session = this.session;
     this.ui.closeAllPanels();
     this.session = null;
-    if (retry && session) { this.startMission(session.mission); return; }
+    this.keyHandler = null;
+    if (retry && session) { this.startMission(session.mission, true); return; }
     const npc = this.talkingTo;
     const outcome = this.lastOutcome;
     if (npc && session && outcome) {
@@ -480,7 +596,7 @@ export class Game {
     const ctrl = new AbortController();
     this.generation = ctrl;
     try {
-      const adv = await this.generator.generate(request, onProgress, ctrl.signal);
+      const adv = await this.generator.generate(request, onProgress, ctrl.signal, this.historyFor(request));
       this.library.store(adv);
       this.save.adventuresCreated++;
       this.checkAchievements();
@@ -488,6 +604,13 @@ export class Game {
       this.sync.request();
       return adv;
     } finally { if (this.generation === ctrl) this.generation = null; }
+  }
+
+  /** Questions already answered on the same subject, so the AI writes new ones (the server checks again). */
+  historyFor(request: AdventureRequest): HistoryItem[] {
+    const body = requestBody(request);
+    const key = subjectKey(body.subject, body.category, body.targetLanguage);
+    return this.save.questionHistory.filter((e) => e.k === key).slice(-MAX_HISTORY).map((e) => ({ text: e.t, answer: e.a }));
   }
 
   cancelGeneration() { this.generation?.abort(); this.generation = null; }
@@ -505,13 +628,30 @@ export class Game {
   }
 
   resetLocalData() {
+    this.resetting = true;
     this.saveStore.clear();
-    localStorage.removeItem("kv_library_v1");
-    localStorage.removeItem("kv_deleted_v1");
+    this.library.clearLocal();
     location.reload();
   }
 
-  persist() { this.saveStore.write(this.save); }
+  /**
+   * Main menu → New Game (after the player confirmed). Email accounts are signed out first, so their progress stays
+   * safe on the server; guest progress is deleted (the player was warned and offered to add an email first).
+   * Settings are kept. The page reloads into a fresh guest and the hero selection.
+   */
+  async newGame() {
+    if (this.auth.signedIn && !this.auth.isGuest) await this.sync.flush().catch(() => undefined);
+    this.resetting = true;
+    const settings = { ...this.save.settings };
+    if (this.auth.signedIn) await this.auth.signOut();
+    const fresh = newSave();
+    fresh.settings = settings;
+    this.saveStore.write(fresh);
+    this.library.clearLocal();
+    location.reload();
+  }
+
+  persist() { if (!this.resetting) this.saveStore.write(this.save); }
 
   private onSyncChanged() {
     this.persist();
@@ -632,6 +772,7 @@ export class Game {
     if (t?.kind === "npc") prompt = `Talk to ${this.npcName(t.npc, this.director.offerFor(t.npc.site))}`;
     else if (t?.kind === "chest") prompt = "Open treasure chest";
     const target = obj.site ? this.npcs.find((n) => n.site === obj.site) : null;
+    const saved = this.mode === "play" ? this.savedMission() : null;
     this.hud.update({
       name: s.username, level, xpIn: s.totalXp - cumulativeXpForLevel(level), xpNeed: xpToNextLevel(level), coins: s.coins,
       streak: visibleStreak(s, now), levelTitle: obj.levelTitle, objective: obj.text,
@@ -639,6 +780,7 @@ export class Game {
       completion: this.director.progress.completionRatio,
       daily: { title: daily.type === "missions" ? "Missions" : daily.type === "correct" ? "Correct answers" : "Perfect mission", value: challengeValue(daily, s.today), target: daily.target, claimable: challengeValue(daily, s.today) >= daily.target && !s.claimedRewards.includes(daily.key), claimed: s.claimedRewards.includes(daily.key) },
       prompt: this.mode === "play" ? prompt : null, touch: this.input.touchMode && this.mode === "play", fps: s.settings.showFps ? this.fps.text : null,
+      resume: saved ? `${saved.mission.title} · ${Math.min(saved.saved.index + 1, saved.mission.questions.length)}/${saved.mission.questions.length}` : null,
     });
     this.hud.drawMap(this.mapState(target ?? null));
   }
@@ -673,9 +815,14 @@ function installTestHooks(game: Game) {
       sync: game.sync.status, library: game.library.list().map((a) => a.id),
       complete: game.director.progress.isComplete, trophy: game.world.structures.trophy.visible,
       achievements: Object.keys(game.save.achievements),
+      activeMission: game.save.activeMission ? { key: game.save.activeMission.missionKey, adventure: game.save.activeMission.adventureId, index: game.save.activeMission.index, state: game.save.activeMission.state } : null,
+      question: game.session?.question ? { index: game.session.index, kind: game.session.question.kind, skill: game.session.question.skill, state: game.session.state } : null,
+      history: game.save.questionHistory.length,
     }),
     teleport: (x: number, z: number) => { game.player.teleport(x, z); game.rig.snap(game.player.position); },
     correctIndex: () => game.session?.correctDisplayIndex() ?? -1,
+    /** The first accepted answer of each blank of the current typed question (speaking: the phrase). */
+    typedAnswer: () => game.session?.question?.answers.map((a) => a[0] ?? "") ?? [],
     /** Where the next objective's NPC stands (to walk / teleport there in tests). */
     objectiveNpc: () => {
       const o = game.director.objective();

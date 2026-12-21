@@ -14,9 +14,12 @@
     "e2e": "node e2e/run.mjs",
     "e2e:live": "node e2e/live.mjs",
     "android:sync": "npm run build && npx cap sync android",
-    "android:open": "npx cap open android"
+    "android:open": "npx cap open android",
+    "sync-server": "node scripts/sync-server-shared.mjs"
   },
   "dependencies": {
+    "@capacitor-community/speech-recognition": "^8.0.0",
+    "@capacitor-community/text-to-speech": "^8.0.2",
     "@capacitor/android": "^8.7.1",
     "@capacitor/app": "^8.1.2",
     "@capacitor/core": "^8.7.1",

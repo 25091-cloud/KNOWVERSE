@@ -71,9 +71,7 @@ async function playObjective(page, { correct = true } = {}) {
   await page.click("[data-test=start-mission]");
   await page.waitForSelector("[data-test=quiz]");
   for (let i = 0; i < 20; i++) {
-    const idx = await page.evaluate(() => window.__kv.correctIndex());
-    const choice = correct ? idx : (idx + 1) % 4;
-    await page.click(`[data-test=option-${choice}]`);
+    await answerCurrent(page, correct);
     await page.click("[data-test=next]");
     if (await page.$("[data-test=results]")) break;
   }
@@ -81,10 +79,52 @@ async function playObjective(page, { correct = true } = {}) {
   return npc;
 }
 
+/** Answers the current question (any kind) right or wrong and waits for the feedback. */
+async function answerCurrent(page, correct = true) {
+  const q = await page.evaluate(() => window.__kv.state().question);
+  assert(q && q.state === "awaitingAnswer", `no question waiting: ${JSON.stringify(q)}`);
+  if (q.kind === "mcq") {
+    const idx = await page.evaluate(() => window.__kv.correctIndex());
+    await page.click(`[data-test=option-${correct ? idx : (idx + 1) % 4}]`);
+  } else {
+    const values = await page.evaluate(() => window.__kv.typedAnswer());
+    for (let i = 0; i < values.length; i++) await page.fill(`[data-test=blank-${i}]`, correct ? values[i] : "zzz wrong");
+    await page.click("[data-test=check]");
+  }
+  await page.waitForSelector("[data-test=feedback]");
+  return q;
+}
+
+/** Talks to the objective NPC and starts its mission (without answering). */
+async function startObjective(page) {
+  const npc = await page.evaluate(() => window.__kv.objectiveNpc());
+  assert(npc, "no objective NPC");
+  await page.evaluate(({ x, z }) => window.__kv.teleport(x + 1.6, z + 0.6), npc);
+  await page.waitForTimeout(300);
+  await page.keyboard.press("KeyE");
+  await page.waitForSelector("[data-test=start-mission]", { timeout: 15000 });
+  await page.click("[data-test=start-mission]");
+  await page.waitForSelector("[data-test=quiz]");
+  return npc;
+}
+
+/** From the world: pause menu → AI creator → subject (+ mode clicks) → generate → start the adventure. */
+async function createAndStart(page, subject, clicks = []) {
+  await page.keyboard.press("Escape");
+  await page.click("text=Create with AI");
+  await page.fill("[data-test=subject]", subject);
+  for (const c of clicks) await page.click(`[data-test=${c}]`);
+  await page.click("[data-test=generate]");
+  await page.waitForSelector("[data-test=start-adventure]", { timeout: 40000 });
+  await page.click("[data-test=start-adventure]");
+  await until(page, () => window.__kv.state().mode === "play" && !window.__kv.state().panel);
+}
+
 async function finishResults(page) {
   await page.click("[data-test=results-continue]");
-  await page.waitForSelector("[data-test=continue]");
-  await page.click("[data-test=continue]");
+  // After a mission started at an NPC, the NPC thanks you; a resumed mission returns straight to the world.
+  await until(page, () => !!document.querySelector("[data-test=continue]") || window.__kv.state().mode === "play");
+  if (await page.$("[data-test=continue]")) await page.click("[data-test=continue]");
 }
 
 async function test(name, fn) {
@@ -384,8 +424,302 @@ await test("progress persists across reloads", async () => {
   return env;
 });
 
+await test("creator: learning modes follow the subject (programming vs language), single and multi select", async () => {
+  const env = await open();
+  const { page } = env;
+  await page.click("text=Create with AI");
+  await page.click("[data-test=pick-Python]");
+  assert(/programming language · Python/.test(await page.textContent("[data-test=detected]")), "Python not detected");
+  assert(/practice/i.test(await page.textContent("[data-test=modes]")), "no 'What do you want to practice?'");
+  for (const m of ["mcq", "code", "both"]) assert(await page.isVisible(`[data-test=mode-${m}]`), `missing ${m}`);
+  assert(!(await page.$("[data-test=mode-speaking]")), "language skills shown for a programming language");
+  assert(await page.getAttribute("[data-test=mode-both]", "aria-pressed") === "true", "Both not selected by default");
+  await page.click("[data-test=mode-code]");
+  assert(await page.getAttribute("[data-test=mode-code]", "aria-pressed") === "true", "single choice failed");
+  assert(await page.getAttribute("[data-test=mode-mcq]", "aria-pressed") === "false", "programming choice is not single");
+  await page.screenshot({ path: `${SHOTS}10-creator-programming.png` });
+  await page.fill("[data-test=subject]", "Learn French");
+  assert(/language · French/.test(await page.textContent("[data-test=detected]")), "French not detected");
+  assert(/learn/i.test(await page.textContent("[data-test=modes] h2")), "no 'What do you want to learn?'");
+  for (const m of ["writing", "speaking", "reading", "listening", "grammar", "vocabulary", "all"]) assert(await page.isVisible(`[data-test=mode-${m}]`), `missing ${m}`);
+  assert(!(await page.$("[data-test=mode-code]")), "programming modes shown for a natural language");
+  await page.click("[data-test=mode-all]"); // all → none
+  await page.click("[data-test=generate]");
+  assert(/at least one skill/i.test(await page.textContent("[data-test=creator-error]")), "empty selection accepted");
+  await page.click("[data-test=mode-speaking]");
+  await page.click("[data-test=mode-listening]");
+  await page.screenshot({ path: `${SHOTS}11-creator-language.png` });
+  await page.fill("[data-test=subject]", "The Solar System");
+  assert(await page.isHidden("[data-test=modes]"), "modes shown for a general topic");
+  await page.click("[data-test=cat-language]"); // manual override
+  assert(await page.isVisible("[data-test=mode-grammar]"), "manual category did not show modes");
+  await page.fill("[data-test=subject]", "French");
+  await page.click("[data-test=generate]");
+  await page.waitForSelector("[data-test=start-adventure]", { timeout: 40000 });
+  const start = env.mock.calls.find((c) => c.body?.action === "start").body.request;
+  assert(start.category === "language" && start.targetLanguage === "French", `request ${JSON.stringify(start)}`);
+  assert(start.modes.join() === "writing,speaking,reading,listening,grammar,vocabulary", `modes ${start.modes}`);
+  assert(env.errors.length === 0, env.errors.join(" | "));
+  return env;
+});
+
+await test("creator on a phone: chips, category and mode cards fit the screen", async () => {
+  const env = await open({ mobile: true });
+  await env.page.tap("text=Create with AI");
+  await env.page.tap("[data-test=pick-Spanish]");
+  const overflow = await env.page.evaluate(() => { const p = document.querySelector(".panel"); return p.scrollWidth - p.clientWidth; });
+  assert(overflow <= 1, `creator overflows horizontally by ${overflow}px`);
+  await env.page.screenshot({ path: `${SHOTS}12-creator-mobile.png` });
+  return env;
+});
+
+await test("programming adventure: MCQ with code and Complete the Code, typed answers graded and submitted", async () => {
+  const env = await open();
+  const { page } = env;
+  await enterWorld(page);
+  await createAndStart(page, "Python", ["mode-both"]);
+  assert((await state(page)).adventure === "22222222-3333-4444-8555-666666666666", "Python adventure not active");
+  await startObjective(page);
+  const kinds = [];
+  let wrongShown = false;
+  for (let i = 0; i < 10; i++) {
+    const q = await page.evaluate(() => window.__kv.state().question);
+    kinds.push(q.kind);
+    assert(["mcq", "code_completion"].includes(q.kind), `non-programming exercise ${q.kind}`);
+    if (q.kind === "code_completion") {
+      assert(await page.isVisible("pre.code.template input.blank"), "code blanks not inside the code block");
+      if (!wrongShown) {
+        await page.click("[data-test=check]");
+        assert(await page.isVisible("[data-test=typed-hint]"), "empty answer accepted");
+        await answerCurrent(page, false);
+        assert(/Correct answer/.test(await page.textContent("[data-test=feedback]")), "expected answer not shown");
+        await page.screenshot({ path: `${SHOTS}13-code-feedback.png` });
+        wrongShown = true;
+      } else await answerCurrent(page, true);
+    } else await answerCurrent(page, true);
+    await page.click("[data-test=next]");
+    if (await page.$("[data-test=results]")) break;
+  }
+  assert(kinds.includes("mcq") && kinds.includes("code_completion"), `kinds ${kinds}`);
+  const score = await page.textContent("[data-test=results] .score");
+  assert(score.trim() === `${kinds.length - 1} / ${kinds.length}`, `score ${score} for ${kinds.length} questions with one wrong`);
+  await finishResults(page);
+  await until(page, () => window.__kv.state().pendingSubmissions === 0, null, 20000);
+  const sub = env.mock.calls.find((c) => c.path === "/rest/v1/rpc/submit_mission_result");
+  assert(Array.isArray(sub.body.p_text_answers) && sub.body.p_text_answers.some((t) => Array.isArray(t)), "typed answers not submitted");
+  assert(sub.body.p_answers.every((a) => a >= 0), "answers missing");
+  assert((await state(page)).history > 0, "question history not recorded");
+  assert(env.errors.length === 0, env.errors.join(" | "));
+  return env;
+});
+
+await test("language adventure: reading passage, listening transcript, gap fill and speaking (typed fallback)", async () => {
+  const env = await open();
+  const { page } = env;
+  await enterWorld(page);
+  await createAndStart(page, "French");
+  const seen = new Set();
+  for (let m = 0; m < 2; m++) {
+    await startObjective(page);
+    for (let i = 0; i < 10; i++) {
+      const q = await page.evaluate(() => window.__kv.state().question);
+      seen.add(q.skill);
+      assert(q.kind !== "code_completion", "code exercise in a language adventure");
+      if (q.skill === "reading") assert(await page.isVisible(".passage"), "no reading passage");
+      if (q.skill === "listening") assert(await page.isHidden(".transcript") || await page.isVisible(".audio-card .muted:not(.hidden)"), "transcript shown before answering");
+      if (q.kind === "speaking") { assert(await page.isVisible("[data-test=mic]"), "no mic button"); await page.screenshot({ path: `${SHOTS}14-speaking.png` }); }
+      await answerCurrent(page, true);
+      if (q.skill === "listening") assert(await page.isVisible(".transcript"), "transcript not revealed after answering");
+      await page.click("[data-test=next]");
+      if (await page.$("[data-test=results]")) break;
+    }
+    const score = (await page.textContent("[data-test=results] .score")).trim();
+    assert(/^(\d+) \/ \1$/.test(score), `not all correct: ${score}`);
+    await finishResults(page);
+    await until(page, () => window.__kv.state().mode === "play");
+  }
+  for (const s of ["reading", "listening", "grammar", "speaking", "vocabulary", "writing"]) assert(seen.has(s), `skill ${s} not played (${[...seen]})`);
+  assert(env.errors.length === 0, env.errors.join(" | "));
+  return env;
+});
+
+await test("mission pause: resume, save & leave, continue from the tracker, cancel needs confirmation", async () => {
+  const env = await open();
+  const { page } = env;
+  await enterWorld(page);
+  const xp0 = (await state(page)).xp;
+  await startObjective(page);
+  await answerCurrent(page, true);
+  await page.click("[data-test=next]");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("[data-test=resume-mission]");
+  await page.screenshot({ path: `${SHOTS}15-mission-paused.png` });
+  await page.click("[data-test=resume-mission]");
+  assert((await state(page)).question.index === 1, "resume lost the question");
+  await page.click("[data-test=pause-mission]");
+  await page.click("[data-test=save-leave]");
+  await until(page, () => window.__kv.state().mode === "play");
+  let s = await state(page);
+  assert(s.activeMission && s.activeMission.index === 1, `not saved: ${JSON.stringify(s.activeMission)}`);
+  assert(s.xp === xp0, "XP given for an unfinished mission");
+  await page.waitForSelector("[data-test=hud-resume]:not(.hidden)");
+  await page.click("[data-test=hud-resume]");
+  await page.waitForSelector("[data-test=quiz]");
+  assert(/^2\/4$/.test(await page.textContent("[data-test=q-count]")), "did not continue at question 2");
+  await page.keyboard.press("Escape");
+  await page.click("[data-test=cancel-mission]");
+  await page.click("[data-test=confirm-cancel]"); // "Keep playing"
+  assert(await page.isVisible("[data-test=resume-mission]"), "keep playing did not return to the pause menu");
+  await page.click("[data-test=cancel-mission]");
+  await page.click("[data-test=confirm-ok]");
+  // Resumed from the tracker (no NPC conversation open): back to the world.
+  await until(page, () => window.__kv.state().mode === "play" && !window.__kv.state().panel);
+  s = await state(page);
+  assert(!s.activeMission && s.xp === xp0, `after cancel: ${JSON.stringify(s.activeMission)} xp ${s.xp}`);
+  await page.waitForTimeout(300);
+  assert(await page.isHidden("[data-test=hud-resume]"), "tracker still offers a cancelled mission");
+  // Started at an NPC: cancelling returns to that NPC's mission offer.
+  await startObjective(page);
+  await page.keyboard.press("Escape");
+  await page.click("[data-test=cancel-mission]");
+  await page.click("[data-test=confirm-ok]");
+  await page.waitForSelector("[data-test=dialogue]");
+  s = await state(page);
+  assert(s.mode === "dialogue" && !s.activeMission && s.xp === xp0, `after NPC cancel: ${s.mode} ${JSON.stringify(s.activeMission)} xp ${s.xp}`);
+  assert(await page.isVisible("text=Start mission"), "mission offer not shown again");
+  await page.click("text=Not now");
+  await until(page, () => window.__kv.state().mode === "play");
+  assert(env.errors.length === 0, env.errors.join(" | "));
+  return env;
+});
+
+await test("closing and reopening the game resumes the mission exactly (also with feedback open)", async () => {
+  const env = await open();
+  const { page } = env;
+  await enterWorld(page);
+  await startObjective(page);
+  await answerCurrent(page, true);         // q1 correct, feedback open, game closed now
+  await page.reload();
+  await page.waitForFunction(() => window.__kv?.state().mode === "menu", null, { timeout: 120000 });
+  assert(/question 1 of 4/.test(await page.textContent("[data-test=menu-resume]")), "menu does not offer Continue mission");
+  await page.screenshot({ path: `${SHOTS}16-menu-continue.png` });
+  await page.click("[data-test=menu-resume]");
+  await page.waitForSelector("[data-test=feedback]");
+  let s = await state(page);
+  assert(s.mode === "quiz" && s.question.index === 0 && s.question.state === "showingFeedback", `resume state ${JSON.stringify(s.question)}`);
+  await page.click("[data-test=next]");
+  await answerCurrent(page, false);        // q2 wrong
+  await page.click("[data-test=next]");    // q3 waiting
+  await page.reload();
+  await page.waitForFunction(() => window.__kv?.state().mode === "menu", null, { timeout: 120000 });
+  await page.click("[data-test=menu-resume]");
+  await page.waitForSelector("[data-test=quiz]");
+  s = await state(page);
+  assert(s.question.index === 2 && s.question.state === "awaitingAnswer", `second resume ${JSON.stringify(s.question)}`);
+  await answerCurrent(page, true);
+  await page.click("[data-test=next]");
+  await answerCurrent(page, true);
+  await page.click("[data-test=next]");
+  await page.waitForSelector("[data-test=results]");
+  const score = (await page.textContent("[data-test=results] .score")).trim();
+  assert(score === "3 / 4", `score after two reloads (q2 wrong): ${score}`);
+  await finishResults(page);
+  s = await state(page);
+  assert(!s.activeMission, "finished mission still saved");
+  assert(env.errors.length === 0, env.errors.join(" | "));
+  return env;
+});
+
+await test("starting another mission while one is saved asks first (never overwrites silently)", async () => {
+  const env = await open();
+  const { page } = env;
+  await enterWorld(page);
+  const first = await startObjective(page);
+  await answerCurrent(page, true);
+  await page.keyboard.press("Escape");
+  await page.click("[data-test=save-leave]");
+  await until(page, () => window.__kv.state().mode === "play");
+  const other = (await state(page)).npcs.find((n) => n.marker === "mission" && Math.hypot(n.x - first.x, n.z - first.z) > 3);
+  assert(other, "no second mission available");
+  await page.evaluate(({ x, z }) => window.__kv.teleport(x + 1.6, z + 0.6), other);
+  await page.waitForTimeout(300);
+  await page.keyboard.press("KeyE");
+  await page.click("[data-test=start-mission]");
+  await page.waitForSelector("[data-test=conflict-continue]");
+  await page.click("[data-test=conflict-cancel]");
+  assert((await state(page)).activeMission, "saved mission lost by Not now");
+  await page.click("[data-test=start-mission]");
+  await page.click("[data-test=conflict-continue]");
+  await page.waitForSelector("[data-test=feedback]"); // back on the saved question, feedback open
+  assert((await state(page)).activeMission.index === 0, "continued the wrong mission");
+  assert(env.errors.length === 0, env.errors.join(" | "));
+  return env;
+});
+
+await test("after a mission, Space jumps and Esc opens the pause menu (no stale quiz keys)", async () => {
+  const env = await open();
+  const { page } = env;
+  await enterWorld(page);
+  await playObjective(page);
+  await finishResults(page);
+  await until(page, () => window.__kv.state().mode === "play");
+  await page.evaluate(() => window.__kv.teleport(0, 20));
+  await page.waitForTimeout(600);
+  const y0 = (await state(page)).player.y;
+  await page.keyboard.press("Space");
+  await page.waitForTimeout(150);
+  assert((await state(page)).player.y > y0 + 0.2, "Space did not jump after a mission");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("text=Paused");
+  return env;
+});
+
+await test("New Game: guest must confirm the loss; resets to hero select and keeps settings", async () => {
+  const env = await open();
+  const { page } = env;
+  await enterWorld(page, "leo", "Old");
+  await playObjective(page);
+  await finishResults(page);
+  await page.evaluate(() => window.__kv.game.applySettings({ music: 0.2 }));
+  await page.keyboard.press("Escape");
+  await page.click("text=Main menu");
+  await page.click("[data-test=new-game]");
+  assert(await page.isDisabled("[data-test=newgame-confirm]"), "guest can start over without confirming");
+  await page.screenshot({ path: `${SHOTS}17-new-game.png` });
+  await page.click("text=Keep my game");
+  assert((await state(page)).xp > 0, "Keep my game lost progress");
+  await page.click("[data-test=new-game]");
+  await page.check("[data-test=newgame-agree]");
+  await Promise.all([page.waitForNavigation(), page.click("[data-test=newgame-confirm]")]);
+  await page.waitForFunction(() => window.__kv?.state().mode === "menu", null, { timeout: 120000 });
+  const s = await state(page);
+  assert(s.xp === 0 && s.hero === "" && !s.activeMission, `not reset: xp ${s.xp} hero ${s.hero}`);
+  assert(await page.evaluate(() => window.__kv.game.save.settings.music) === 0.2, "settings not kept");
+  assert(/Play/.test(await page.textContent("[data-test=play]")), "menu still offers Continue");
+  await page.click("[data-test=play]");
+  await until(page, () => window.__kv.state().mode === "hero");
+  return env;
+});
+
+await test("Settings → Reset local data really clears progress (no auto-save write-back)", async () => {
+  const env = await open({ offline: true });
+  const { page } = env;
+  await enterWorld(page);
+  await playObjective(page);
+  await finishResults(page);
+  await page.keyboard.press("Escape");
+  await page.click("text=Settings");
+  await page.click("text=Reset local data");
+  await Promise.all([page.waitForNavigation(), page.click("[data-test=confirm-ok]")]);
+  await page.waitForFunction(() => window.__kv?.state().mode === "menu", null, { timeout: 120000 });
+  const s = await state(page);
+  assert(s.xp === 0 && s.hero === "", `reset undone by auto-save: xp ${s.xp}`);
+  return env;
+});
+
 await browser.close();
-server?.kill();
+// Wait until the preview server has really stopped, so a following run can take the port and Vite's lock.
+if (server && server.exitCode === null) await new Promise((r) => { server.once("exit", r); server.kill(); setTimeout(r, 5000); });
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} passed${failed.length ? `, ${failed.length} failed` : ""}`);
 process.exit(failed.length ? 1 : 0);

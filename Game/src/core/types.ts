@@ -2,14 +2,39 @@
 
 export type Difficulty = "Easy" | "Medium" | "Hard";
 
+/**
+ * How a question is answered.
+ * - mcq: pick one of four options (correctAnswerIndex).
+ * - code_completion: type the missing parts of `template` (code); every ___ is one blank, `answers[i]` lists the
+ *   accepted text for blank i. Checked by comparison only: code is never executed.
+ * - fill_blank: the same for a sentence (writing, grammar, vocabulary).
+ * - speaking: say (or type) the phrase in `template`; `answers[0]` lists the accepted phrases.
+ */
+export type QuestionKind = "mcq" | "code_completion" | "fill_blank" | "speaking";
+
 export interface Question {
+  kind: QuestionKind;
+  /** The learning mode this exercise trains (mcq, code, writing, speaking, reading, listening, grammar, vocabulary) or "". */
+  skill: string;
   text: string;
   options: string[];
   correctAnswerIndex: number;
+  /** A code snippet shown with an mcq question (programming). */
+  code: string;
+  /** The code or sentence with ___ blanks (typed kinds), or the phrase to say (speaking). */
+  template: string;
+  /** A text to read before answering (reading). */
+  passage: string;
+  /** A text spoken aloud by text-to-speech before answering (listening); shown only after answering. */
+  audioText: string;
+  /** Accepted answers per blank for the typed kinds. */
+  answers: string[][];
   explanation: string;
   difficulty: Difficulty;
   xpReward: number;
 }
+
+export const isTyped = (q: Pick<Question, "kind">) => q.kind !== "mcq";
 
 export interface NpcInfo {
   name: string;
@@ -51,6 +76,14 @@ export interface Adventure {
   source: "ai" | "starter" | "mock" | string;
   createdAt: string;
   learningObjectives: string[];
+  /** general (any topic, multiple choice), programming or language (a natural language). */
+  category: "general" | "programming" | "language";
+  /** Learning modes the player chose (see learningModes.ts); empty for general topics. */
+  modes: string[];
+  /** The programming or natural language being learned, e.g. "Python" or "French" ("" for general topics). */
+  targetLanguage: string;
+  /** BCP-47 code for text-to-speech and speech recognition, e.g. "fr-FR" ("" when unknown). */
+  speechLang: string;
   levels: Level[];
 }
 

@@ -7,6 +7,9 @@ import type { Adventure } from "../core/types";
 import { GENERATOR_FUNCTION, SUPABASE_KEY, SUPABASE_URL } from "./config";
 
 export interface GenerationProgress { ratio: number; stage: string; detail: string }
+export interface HistoryItem { text: string; answer: string }
+/** At most this many already-answered questions are sent with a request (the most recent ones). */
+export const MAX_HISTORY = 120;
 
 export class GenerationError extends Error {
   constructor(message: string, readonly retryable: boolean, readonly code = "") { super(message); }
@@ -47,11 +50,15 @@ export class AdventureGenerator {
     this.url = deps.url ?? `${SUPABASE_URL}/functions/v1/${GENERATOR_FUNCTION}`;
   }
 
-  async generate(request: AdventureRequest, progress: (p: GenerationProgress) => void, signal?: AbortSignal): Promise<Adventure> {
+  /**
+   * `history` lists questions the player has already answered on this subject (content + answer); the server
+   * rejects new questions that repeat them and asks the AI for others.
+   */
+  async generate(request: AdventureRequest, progress: (p: GenerationProgress) => void, signal?: AbortSignal, history: HistoryItem[] = []): Promise<Adventure> {
     const errors = validateRequest(request);
     if (errors.length) throw new GenerationError(errors.join("\n"), false, "invalid_request");
     progress({ ratio: 0.03, stage: "Designing your adventure", detail: "Planning levels and learning objectives…" });
-    const start = await this.call({ action: "start", request: requestBody(request) }, signal);
+    const start = await this.call({ action: "start", request: { ...requestBody(request), history: history.slice(-MAX_HISTORY) } }, signal);
     const generationId = String(start.generationId ?? "");
     const outline = (start.outline ?? {}) as { title?: string; levels?: unknown[] };
     const levelCount = Array.isArray(outline.levels) ? outline.levels.length : 0;

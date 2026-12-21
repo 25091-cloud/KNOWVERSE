@@ -99,7 +99,7 @@ describe("e2e fixtures", () => {
   it("the mocked AI adventure uses the real wire format and passes validation", () => {
     const adv = loadAdventure(sampleAdventure());
     expect(adv.levels).toHaveLength(2);
-    expect(adv.levels[0].missions[0].questions[0].text).toMatch(/Volcano question/);
+    expect(adv.levels[0].missions[0].questions[0].text).toMatch(/molten rock/);
   });
 });
 

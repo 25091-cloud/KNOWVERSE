@@ -346,6 +346,33 @@ def test_played_at_clamp():
     check(age == "7", f"played_at older than 7 days clamped ({age} days)")
 
 
+def test_typed_answers():
+    """Learning modes: typed answers (code completion) are graded on the server with the game's rules."""
+    print("typed answers (programming adventure)")
+    adv = json.load(open(os.path.join(HERE, "fixtures", "programming_adventure.json"), encoding="utf-8"))
+    u = User("Tia")
+    adv_json = json.dumps(adv).replace("'", "''")
+    adv_id = psql(f"set role service_role;\nselect public.kv_store_adventure('{u.id}', '{adv_json}'::jsonb, false, null);").stdout.strip().splitlines()[-1]
+    m1 = adv["levels"][0]["missions"][0]["questions"]
+
+    def submit(key, answers, texts):
+        arr = "{" + ",".join(str(a) for a in answers) + "}"
+        t = json.dumps(texts).replace("'", "''")
+        return u.json(f"select public.submit_mission_result(p_attempt_id => '{uuid.uuid4().hex}', p_adventure_id => '{adv_id}', "
+                      f"p_mission_key => '{key}', p_answers => '{arr}', p_text_answers => '{t}'::jsonb)")
+
+    wrong = submit("L1-M1", [(m1[0]["correctAnswerIndex"] + 1) % 4, 0, 0], [None, ["Range"], ["def", "nme"]])
+    check(wrong["correct"] == 0 and not wrong["passed"], "wrong typed answers score 0 (case-sensitive code)")
+    right = submit("L1-M1", [m1[0]["correctAnswerIndex"], 0, 0], [None, [" range "], ["def", "name"]])
+    check(right["correct"] == 3 and right["perfect"], "correct typed answers score 3/3 (spaces ignored)")
+    check(u.value(f"select text_answers::text from public.mission_attempts where user_id = '{u.id}' and correct = 3") == '[null, [" range "], ["def", "name"]]',
+          "typed answers are stored with the attempt")
+    u.fails(f"select public.submit_mission_result('t1', '{adv_id}', 'L1-FINAL', '{{0,0,0}}', null, '[null]'::jsonb);", "expected 3 text answers")
+    u.fails(f"select public.submit_mission_result('t2', '{adv_id}', 'L1-FINAL', '{{0,1,0}}', null, '[null,null,null]'::jsonb);", "invalid answer")
+    no_text = u.json(f"select public.submit_mission_result('t3', '{adv_id}', 'L1-FINAL', '{{0,0,0}}')")
+    check(no_text["correct"] <= 1, "typed questions without text answers are not counted (old clients)")
+
+
 def main():
     keep = "--keep" in sys.argv
     print("setting up", DB)
@@ -360,6 +387,7 @@ def main():
     test_edge_function_tables()
     test_full_adventure()
     test_played_at_clamp()
+    test_typed_answers()
     if not keep:
         psql(f"drop database {DB};", db="postgres")
     print()

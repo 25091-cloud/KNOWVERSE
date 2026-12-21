@@ -74,6 +74,14 @@ export class CloudSync {
     void this.run();
   }
 
+  /** Uploads everything that is pending and waits for it (used before signing out). */
+  async flush(timeoutMs = 15000): Promise<void> {
+    if (!this.online) return;
+    const until = Date.now() + timeoutMs;
+    while (this.busy && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+    if (!this.busy) await Promise.race([this.run(), new Promise((r) => setTimeout(r, Math.max(0, until - Date.now())))]);
+  }
+
   private setStatus(s: SyncStatus) { this.status = s; this.onStatus(); }
 
   private async run() {
@@ -97,7 +105,9 @@ export class CloudSync {
 
     while (save.pendingSubmissions.length) {
       const p = save.pendingSubmissions[0];
-      const r = await c.rpc("submit_mission_result", { p_attempt_id: p.id, p_adventure_id: p.adventureId, p_mission_key: p.missionKey, p_answers: p.answers, p_played_at: p.createdAt }) as Res;
+      const args: Record<string, unknown> = { p_attempt_id: p.id, p_adventure_id: p.adventureId, p_mission_key: p.missionKey, p_answers: p.answers, p_played_at: p.createdAt };
+      if (p.textAnswers) args.p_text_answers = p.textAnswers;
+      const r = await c.rpc("submit_mission_result", args) as Res;
       if (!r.error || isPermanent(r)) { save.pendingSubmissions.shift(); changed = true; }
       else { this.lastError = r.error.message; break; }
     }

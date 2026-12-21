@@ -1,4 +1,5 @@
 // What the player asks the AI World Creator for. Validated here and again on the server (validate.ts).
+import { type Category, isValidModeSet } from "./learningModes";
 export const KNOWLEDGE_LEVELS = ["Beginner", "Elementary", "Intermediate", "Advanced", "Expert"] as const;
 export const DIFFICULTIES = ["Easy", "Medium", "Hard"] as const;
 export const LANGUAGES: { code: string; label: string }[] = [
@@ -19,11 +20,18 @@ export interface AdventureRequest {
   questionsPerMission: number;
   finalQuestions: number;
   notes: string;
+  /** general topic, programming language or natural language (detected from the subject; the player can change it). */
+  category: Category;
+  /** Chosen learning modes (see learningModes.ts); empty for general topics. */
+  modes: string[];
+  /** The programming or natural language being learned ("" for general topics). */
+  targetLanguage: string;
 }
 
 export const defaultRequest = (): AdventureRequest => ({
   subject: "", currentLevel: "Beginner", targetLevel: "Intermediate", language: "English", difficulty: "Medium",
   levelCount: 5, missionsPerLevel: 2, questionsPerMission: 4, finalQuestions: 5, notes: "",
+  category: "general", modes: [], targetLanguage: "",
 });
 
 export function validateRequest(r: AdventureRequest): string[] {
@@ -45,7 +53,17 @@ export function validateRequest(r: AdventureRequest): string[] {
   range(r.missionsPerLevel, REQUEST_LIMITS.missions, "Missions per level");
   range(r.questionsPerMission, REQUEST_LIMITS.questions, "Questions per mission");
   range(r.finalQuestions, REQUEST_LIMITS.finalQuestions, "Final challenge questions");
+  if (!["general", "programming", "language"].includes(r.category)) e.push("Choose what kind of subject this is.");
+  else if (!isValidModeSet(r.category, r.modes)) {
+    e.push(r.category === "programming" ? "Choose what you want to practise: MCQ, Complete the Code, or both."
+      : r.category === "language" ? "Choose at least one skill to learn." : "Learning modes apply only to programming and language subjects.");
+  }
+  if (r.category !== "general" && r.targetLanguage.trim().length > 40) e.push("The language name is too long.");
   return e;
 }
 
-export const requestBody = (r: AdventureRequest) => ({ ...r, subject: r.subject.trim(), notes: r.notes.trim() });
+export const requestBody = (r: AdventureRequest) => ({
+  ...r, subject: r.subject.trim(), notes: r.notes.trim(),
+  targetLanguage: r.category === "general" ? "" : (r.targetLanguage.trim() || r.subject.trim()).slice(0, 40),
+  modes: r.category === "general" ? [] : [...r.modes],
+});

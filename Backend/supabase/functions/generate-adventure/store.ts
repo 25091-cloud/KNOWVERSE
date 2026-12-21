@@ -2,7 +2,7 @@
 // the key bypasses row level security and never leaves the server.
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { type GenerationRow, RateLimitedError, type Store } from "./handler.ts";
+import { type AdventureKey, type GenerationRow, RateLimitedError, type Store } from "./handler.ts";
 import type { Adventure, Level, Outline } from "./schema.ts";
 import type { GenerationRequest } from "./validate.ts";
 
@@ -69,7 +69,8 @@ export class SupabaseStore implements Store {
     return {
       id: data.id,
       userId: data.user_id,
-      request: data.request as GenerationRequest,
+      // Generations started before learning modes existed have no category, modes or history: they are general.
+      request: { category: "general", modes: [], targetLanguage: "", speechLang: "", history: [], ...(data.request ?? {}) } as GenerationRequest,
       outline: (data.outline ?? null) as Outline | null,
       status: data.status,
       adventureId: data.adventure_id ?? null,
@@ -133,5 +134,22 @@ export class SupabaseStore implements Store {
     const { error } = await this.db.from("adventure_generations")
       .update({ status: "finalized", adventure_id: adventureId }).eq("id", id);
     if (error) fail("markFinalized", error);
+  }
+
+  /** Questions of the user's recent adventures on the same subject (the newest 6 that match among the last 40). */
+  async previousQuestions(userId: string, match: (a: AdventureKey) => boolean, excludeId: string): Promise<unknown[]> {
+    const { data, error } = await this.db.from("adventures")
+      .select("id, subject, category:adventure_data->>category, targetLanguage:adventure_data->>targetLanguage")
+      .eq("user_id", userId).neq("id", excludeId)
+      .order("created_at", { ascending: false }).limit(40);
+    if (error) fail("previousQuestions", error);
+    const rows = (data ?? []) as unknown as Array<{ id: string; subject: string; category: string | null; targetLanguage: string | null }>;
+    const ids = rows.filter((r) => match({ subject: r.subject, category: r.category ?? "general", targetLanguage: r.targetLanguage ?? "" }))
+      .slice(0, 6).map((r) => r.id);
+    if (!ids.length) return [];
+    const { data: missions, error: e2 } = await this.db.from("missions")
+      .select("questions:mission_data->questions").in("adventure_id", ids);
+    if (e2) fail("previousQuestions missions", e2);
+    return ((missions ?? []) as unknown as Array<{ questions: unknown }>).flatMap((m) => Array.isArray(m.questions) ? m.questions : []);
   }
 }

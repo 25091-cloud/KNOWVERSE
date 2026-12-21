@@ -9,9 +9,11 @@ export interface HudState {
   levelTitle: string; objective: string; distance: number | null; completion: number;
   daily: { title: string; value: number; target: number; claimable: boolean; claimed: boolean };
   prompt: string | null; touch: boolean; fps: string | null;
+  /** "Mission title · 3/5" when an unfinished mission is saved. */
+  resume: string | null;
 }
 
-export interface HudCallbacks { onMap(): void; onMenu(): void; onProfile(): void; onInteract(): void; onJump(): void; onClaimDaily(): void }
+export interface HudCallbacks { onMap(): void; onMenu(): void; onProfile(): void; onInteract(): void; onJump(): void; onClaimDaily(): void; onResume(): void }
 
 export class Hud {
   readonly el: HTMLElement;
@@ -40,7 +42,9 @@ export class Hud {
     r.dailyText = h("span", null);
     r.dailyBar = h("i", { style: "width:0%" });
     r.dailyClaim = button("Claim", () => cb.onClaimDaily(), "btn small green hidden");
-    const tracker = h("div", { class: "tracker" }, r.levelTitle, r.objective, h("div", { class: "bar", style: "height:6px" }, r.completion),
+    r.resumeText = h("span", { dir: "auto" });
+    r.resume = h("button", { class: "resume hidden", type: "button", "data-test": "hud-resume", onClick: (e: Event) => { e.stopPropagation(); cb.onResume(); } }, h("b", null, "▶ Continue mission"), r.resumeText);
+    const tracker = h("div", { class: "tracker" }, r.resume, r.levelTitle, r.objective, h("div", { class: "bar", style: "height:6px" }, r.completion),
       h("div", { class: "daily" }, "📅", r.dailyText, h("div", { class: "bar gold" }, r.dailyBar), r.dailyClaim));
     const right = h("div", { class: "hud-right" },
       h("div", { class: "hud-buttons" },
@@ -83,6 +87,8 @@ export class Hud {
     r.touch.classList.toggle("hidden", !s.touch);
     r.talk.classList.toggle("hidden", !s.prompt);
     r.fps.classList.toggle("hidden", !s.fps);
+    r.resume.classList.toggle("hidden", !s.resume);
+    r.resumeText.textContent = s.resume ?? "";
     if (s.fps) r.fps.textContent = s.fps;
   }
 
