@@ -133,7 +133,7 @@ export function createGeminiGenerator(opts: GeminiOptions): JsonGenerator {
       model,
       contents: req.prompt,
       config: {
-        systemInstruction: SYSTEM_PROMPT,
+        systemInstruction: req.system ?? SYSTEM_PROMPT,
         responseMimeType: "application/json",
         responseJsonSchema: req.schema,
         maxOutputTokens: req.maxTokens,

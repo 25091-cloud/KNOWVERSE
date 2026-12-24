@@ -14,6 +14,8 @@ import subprocess
 import sys
 import uuid
 
+import expansion_tests
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 MIGRATIONS = os.path.join(HERE, "..", "migrations")
@@ -31,10 +33,12 @@ def psql(sql, db=DB, expect_ok=True):
     return r
 
 
-def setup():
+def setup(strict):
     psql(f"drop database if exists {DB};", db="postgres")
     psql(f"create database {DB};", db="postgres")
     psql(open(os.path.join(HERE, "mock_supabase.sql")).read())
+    if strict:
+        psql(open(os.path.join(HERE, "strict_privileges.sql")).read())
     for name in sorted(os.listdir(MIGRATIONS)):
         if name.endswith(".sql"):
             psql(open(os.path.join(MIGRATIONS, name), encoding="utf-8").read())
@@ -373,10 +377,9 @@ def test_typed_answers():
     check(no_text["correct"] <= 1, "typed questions without text answers are not counted (old clients)")
 
 
-def main():
-    keep = "--keep" in sys.argv
-    print("setting up", DB)
-    setup()
+def run_all(strict):
+    print("setting up", DB, "with the live project's strict default rights" if strict else "with the default rights of older projects")
+    setup(strict)
     test_pure_functions()
     test_seed()
     a = test_profile_and_grading()
@@ -388,6 +391,13 @@ def main():
     test_full_adventure()
     test_played_at_clamp()
     test_typed_answers()
+    expansion_tests.run(sys.modules[__name__])
+
+
+def main():
+    keep = "--keep" in sys.argv
+    for strict in (False, True):
+        run_all(strict)
     if not keep:
         psql(f"drop database {DB};", db="postgres")
     print()

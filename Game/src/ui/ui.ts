@@ -1,7 +1,7 @@
 // UI layers: full screens (menu, hero select), the HUD, modal panels with a back stack, toasts, banners.
 import { button, h } from "./dom";
 
-interface PanelEntry { el: HTMLElement; onClose?: () => void; closable: boolean }
+interface PanelEntry { el: HTMLElement; content: HTMLElement; onClose?: () => void; closable: boolean }
 
 export class UI {
   readonly screenLayer: HTMLElement;
@@ -18,9 +18,9 @@ export class UI {
 
   constructor(root: HTMLElement) {
     this.hudLayer = h("div", { id: "hud", class: "layer hidden" });
-    this.screenLayer = h("div", { class: "layer" });
-    this.overlayLayer = h("div", { class: "layer" });
-    this.panelLayer = h("div", { class: "layer" });
+    this.screenLayer = h("div", { class: "layer screens" });
+    this.overlayLayer = h("div", { class: "layer overlays" });
+    this.panelLayer = h("div", { class: "layer panels" });
     this.toasts = h("div", { id: "toasts" });
     root.append(this.hudLayer, this.screenLayer, this.overlayLayer, this.panelLayer, this.toasts);
     root.addEventListener("click", (e) => { if ((e.target as HTMLElement).closest("button")) this.clickSound?.(); });
@@ -42,9 +42,10 @@ export class UI {
     for (const p of this.stack) p.el.classList.add("hidden");
     const wrap = h("div", { class: "panel-wrap" }, content);
     const closable = opts.closable ?? true;
-    if (closable) wrap.addEventListener("pointerdown", (e) => { if (e.target === wrap) this.closePanel(); });
+    const entry: PanelEntry = { el: wrap, content, onClose: opts.onClose, closable };
+    wrap.addEventListener("pointerdown", (e) => { if (e.target === wrap && entry.closable && this.stack[this.stack.length - 1] === entry) this.closePanel(); });
     this.panelLayer.append(wrap);
-    this.stack.push({ el: wrap, onClose: opts.onClose, closable });
+    this.stack.push(entry);
     this.onPanelChange?.();
     const focusable = content.querySelector<HTMLElement>("[autofocus]");
     focusable?.focus();
@@ -57,6 +58,21 @@ export class UI {
     this.stack[this.stack.length - 1]?.el.classList.remove("hidden");
     top.onClose?.();
     this.onPanelChange?.();
+  }
+
+  /** Closes the panel that shows `content`, also when another panel (a question to the player) lies on top of it. */
+  closeTop(content: HTMLElement) {
+    const i = this.stack.findIndex((p) => p.content === content);
+    if (i >= 0) while (this.stack.length > i) this.closePanel();
+  }
+
+  /** Swaps the content of an open panel in place: no flicker, and panels on top stay open. */
+  replacePanel(old: HTMLElement, content: HTMLElement, closable = false) {
+    const entry = this.stack.find((p) => p.content === old);
+    if (!entry) { this.openPanel(content, { closable }); return; }
+    entry.el.replaceChildren(content);
+    entry.content = content;
+    entry.closable = closable;
   }
 
   closeAllPanels() { while (this.stack.length) this.closePanel(); }

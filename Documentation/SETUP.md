@@ -107,10 +107,39 @@ supabase db push
 supabase functions deploy generate-adventure --no-verify-jwt
 ```
 
-`--no-verify-jwt` is required: the function checks the player's token itself (this also works with the new
+```bash
+supabase functions deploy tutor --no-verify-jwt
+```
+
+`--no-verify-jwt` is required: each function checks the player's token itself (this also works with the new
 publishable keys, which the platform's JWT check rejects). Then enable anonymous sign-ins as in 3a and put
 your project URL and **publishable** key in `KnowverseConfig.json` (menu **Knowverse → Select Backend
 Config**).
+
+### 3c. Switching on Lumi, friends, matches and the dashboard
+
+Projects set up before 24 December 2026 need three more migrations and one more function. From `Backend/`:
+
+```bash
+supabase db push
+```
+
+```bash
+supabase functions deploy tutor --no-verify-jwt
+```
+
+```bash
+supabase functions deploy generate-adventure --no-verify-jwt
+```
+
+- The migrations only add tables, columns and functions. Players keep their XP, coins and progress, and their earlier
+  answers appear in the dashboard.
+- The tutor uses the AI key that is already stored. Its limits are in
+  [LEARNING_TOGETHER.md](LEARNING_TOGETHER.md#5-settings-of-the-tutor).
+- Realtime is on by default. In **Realtime → Settings** you can turn off **Allow public access**: the game only uses
+  private channels.
+- Order: database first, then the functions, then the new version of the game. A new game on an old server shows "not
+  available on the server yet" on the new screens; everything else works.
 
 ## 4. The AI key (enables "Create my adventure")
 
@@ -232,4 +261,6 @@ Requirements: a 64-bit (ARM64) Android phone that Unity 6 supports. The build is
 | "The AI service is busy" / "daily free quota is used up" | Gemini free-tier limits: wait a minute, or until tomorrow for the daily quota. Turn on billing in Google Cloud for higher limits |
 | "You've reached today's adventure creation limit" | Wait 24 h or raise `KV_DAILY_GENERATION_LIMIT` |
 | Generation fails repeatedly | Dashboard → Edge Functions → generate-adventure → **Logs** shows the reason |
+| "This feature is not available on the server yet" | Apply the new migrations and deploy `tutor` (step 3c) |
+| Lumi says the daily limit is reached | Wait, or raise `KV_TUTOR_DAILY_LIMIT` / `KV_TUTOR_GLOBAL_DAILY_LIMIT` |
 | Arabic shows as boxes | The device has no Arabic system font: add one (see ARCHITECTURE.md → Text and Arabic) |

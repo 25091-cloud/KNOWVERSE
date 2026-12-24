@@ -5,8 +5,12 @@
 | Suite | What it covers | Needs |
 |---|---|---|
 | Core C# tests (69) | Adventure parsing and validation, request rules, XP/level/coin rules, unlock logic, replays, achievements, streaks, daily challenge, world layout and generation, starter adventure, Arabic shaping and reordering | .NET 8 **or** Unity |
-| Edge Function tests (32) | Request validation, auth, daily limit, the start/level/finalize flow, caching and idempotency, refusals, unsuitable subjects, malformed or cut-off replies, retries, timeouts, option shuffling, XP assignment, the Gemini provider (request shape, model fallback, quota waits, bad keys), key lookup per request | Deno 2 |
-| SQL tests | Every migration, row-level security per role, server grading, replay deltas, locked levels, reward idempotency, achievements, generation quota, starter adventure, AI key access in Vault, the Edge Function's table privileges | PostgreSQL 15+ and Python 3 |
+| Edge Function tests (44) | Request validation, auth, daily limit, the start/level/finalize flow, caching and idempotency, refusals, unsuitable subjects, malformed or cut-off replies, retries, timeouts, option shuffling, XP assignment, the Gemini provider (request shape, model fallback, quota waits, bad keys), key lookup per request | Deno 2 |
+| Tutor function tests (13) | Token check, request validation, limits and refunds, hints that never contain the answer, closed final challenges, exercises, what is sent to the AI | Deno 2 |
+| Game unit tests (116) | The game's rules, plus recommendations, match snapshots, movement smoothing, the tutor client and the waiting list for results | Node.js 20+ |
+| Browser tests (25) | The real game in Chromium with a mocked server (`npm run e2e` in `Game/`) | Playwright |
+| Two-player browser tests (12) | Two browsers, a real Postgres with all migrations, the real tutor function with scripted AI answers | Playwright, PostgreSQL, Deno 2 |
+| SQL tests | Every migration, row-level security per role, server grading, replay deltas, locked levels, reward idempotency, achievements, generation quota, starter adventure, AI key access in Vault, the Edge Function's table privileges, learning statistics, tutor limits, friends, team missions, battles, channel access. Everything runs twice: with the default rights of older projects and with the stricter ones of the live project | PostgreSQL 15+ and Python 3 |
 | Compile checks | All runtime and editor scripts against Unity reference assemblies | .NET 8 |
 
 ### Run them
@@ -19,7 +23,7 @@ Core tests without Unity (same test files):
 dotnet test Tools/CoreTests
 ```
 
-Edge Function (from `Backend/supabase/functions/generate-adventure`):
+Edge Functions (from `Backend/supabase/functions/generate-adventure`, and again from `Backend/supabase/functions/tutor`):
 
 ```bash
 deno task check
@@ -34,6 +38,13 @@ run as a user that can create databases):
 
 ```bash
 python3 Backend/supabase/tests/run_sql_tests.py
+```
+
+Two-player tests (from `Game/`, after `npm run build`). They need a local PostgreSQL where your user may create
+databases, and Deno; set `DENO` to its path if it is not in `PATH`:
+
+```bash
+npm run e2e:together
 ```
 
 Compile checks without Unity (they need the Unity reference assemblies from NuGet; restore runs
@@ -87,6 +98,15 @@ Start: run **Knowverse → Delete Local Save Data** for a first-run experience.
 - [ ] An unsuitable subject is refused with a clear message.
 - [ ] After the daily limit, the limit message appears.
 
+**Lumi, friends and matches** (mobile game; needs SETUP.md step 3c and two devices or browsers)
+
+- [ ] Answer a question wrong → **Explain my mistake**: a clear explanation and a similar exercise.
+- [ ] **Hint** three times: each hint helps more, none gives the answer. No hint button in a final challenge.
+- [ ] Add a friend by code; the request appears on the other device without a reload.
+- [ ] Invite the friend, walk together, play a team mission and a battle.
+- [ ] Turn off Wi-Fi for ten seconds during a battle, then on again: the match continues.
+- [ ] **Progress** shows the answers of today and a sensible next step.
+
 **Persistence and sync**
 
 - [ ] Close and reopen: progress, coins and the adventure are kept (also offline).
@@ -102,5 +122,6 @@ Start: run **Knowverse → Delete Local Save Data** for a first-run experience.
 
 - Function logs: Supabase dashboard → Edge Functions → generate-adventure → Logs. Each failure logs the
   action, error code and reason (never the key).
+- Tutor: Edge Functions → tutor → Logs, and table `tutor_usage`.
 - Generation jobs: table `adventure_generations` (status, error, timestamps).
 - Gemini usage and quota: <https://aistudio.google.com> → Usage. Claude usage and cost: <https://platform.claude.com> → Usage.

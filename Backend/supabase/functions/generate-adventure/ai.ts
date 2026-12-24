@@ -17,6 +17,8 @@ export class AiError extends Error {
 export interface JsonRequest {
   /** Short label for logs, e.g. "outline" or "L2-M1". */
   label: string;
+  /** Replaces the adventure writer's system prompt (the tutor function has its own). */
+  system?: string;
   prompt: string;
   schema: Record<string, unknown>;
   maxTokens: number;

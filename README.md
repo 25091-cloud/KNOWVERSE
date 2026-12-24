@@ -8,6 +8,10 @@ With **Create my adventure**, players choose any subject, their level, a target 
 difficulty. An AI model (Google Gemini or Anthropic Claude), called through a secure Supabase Edge Function, then writes a full adventure for the
 existing world: missions, NPC dialogue, questions with explanations, and a final challenge for each level.
 
+The mobile game also has **Lumi**, an AI tutor who explains, gives hints and prepares exercises at the player's level;
+**friends, team missions and quiz battles**; and a **learning dashboard** with personal recommendations. See
+[LEARNING_TOGETHER.md](Documentation/LEARNING_TOGETHER.md).
+
 > **Two versions share this backend.** The recommended one is the **mobile game in [`Game/`](Game/README.md)**,
 > written in TypeScript with three.js and packaged for Android with Capacitor. You work on it in VS Code with
 > `npm install` and `npm run dev`. The original Unity version is still in this folder (`Assets/`, `ProjectSettings/`),
@@ -38,6 +42,7 @@ The full guide is in [Documentation/SETUP.md](Documentation/SETUP.md).
 - [ARCHITECTURE.md](Documentation/ARCHITECTURE.md): code layout, world, gameplay, data, security,
   performance, known limitations
 - [AI_SCHEMA.md](Documentation/AI_SCHEMA.md): the generation protocol, JSON schemas, validation, errors, cost
+- [LEARNING_TOGETHER.md](Documentation/LEARNING_TOGETHER.md): the AI tutor, friends and matches, the learning dashboard
 - [TESTING.md](Documentation/TESTING.md): automated test suites and a manual test checklist
 - [GDD.md](Documentation/GDD.md): game design document, engine choice and architecture of the mobile game
 - [Game/README.md](Game/README.md): run, test and build the mobile game
@@ -47,7 +52,7 @@ The full guide is in [Documentation/SETUP.md](Documentation/SETUP.md).
 ```
 Game/              Mobile game: TypeScript + three.js + Capacitor (Android). See Game/README.md
 Assets/            Unity project: Scripts, Shaders, Editor tools, Tests, Resources
-Backend/supabase/  migrations/, functions/generate-adventure/, tests/, config.toml
+Backend/supabase/  migrations/, functions/ (generate-adventure, tutor), tests/, config.toml
 Documentation/     Setup, architecture, AI schema, testing
 Tools/             Unity-free compile checks, core test runner, starter-content generator
 ```
@@ -57,8 +62,8 @@ Tools/             Unity-free compile checks, core test runner, starter-content 
 What has been verified:
 
 - 69 core C# tests pass.
-- 32 Edge Function tests pass.
-- The SQL test suite passes.
+- 57 Edge Function tests pass (44 adventure generator, 13 tutor).
+- The SQL test suite passes, with the default rights of older projects and with the stricter ones of the live project.
 - All runtime scripts compile against the Unity reference assemblies.
 - The live Supabase project has the schema, the starter adventure and the deployed function.
 - A real AI generation on the live project: the deployed function created a 2-level English adventure with
@@ -67,6 +72,8 @@ What has been verified:
 What has not been verified yet:
 
 - Running inside the Unity editor and on an Android device (no Unity in the build environment).
+- Lumi, friends, matches and the dashboard on the live project: they need migrations 9 to 11 and the `tutor` function
+  (SETUP.md, section 3c). They were tested with a local Postgres and scripted AI answers.
 - The Claude provider against the real Claude API (no Claude key yet; its code paths are covered by tests).
 
 All 3D art, animation and audio are original placeholders generated in code. See ARCHITECTURE.md →

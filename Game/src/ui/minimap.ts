@@ -47,6 +47,9 @@ export interface MapState {
   chests: boolean[]; // opened
   locked: boolean[]; // per region
   objective: { x: number; z: number } | null;
+  /** The tutor and the other members of the room. */
+  tutor: { x: number; z: number } | null;
+  friends: { x: number; z: number; name: string }[];
   time: number;
 }
 
@@ -80,6 +83,15 @@ function drawOverlays(g: CanvasRenderingContext2D, st: MapState, scale: number, 
     g.beginPath(); g.arc(toPx(n.x), toPx(n.z), 4 / scale, 0, Math.PI * 2);
     g.fillStyle = MARKER_COLORS[n.kind]; g.fill();
     g.lineWidth = 1.5 / scale; g.strokeStyle = "#1a1a2a"; g.stroke();
+  }
+  if (st.tutor) {
+    g.beginPath(); g.arc(toPx(st.tutor.x), toPx(st.tutor.z), 4 / scale, 0, Math.PI * 2);
+    g.fillStyle = "#ffe9a8"; g.fill(); g.lineWidth = 2 / scale; g.strokeStyle = "#6a4a86"; g.stroke();
+  }
+  for (const f of st.friends) {
+    g.beginPath(); g.arc(toPx(f.x), toPx(f.z), 5 / scale, 0, Math.PI * 2);
+    g.fillStyle = "#4cc3ff"; g.fill(); g.lineWidth = 2 / scale; g.strokeStyle = "#ffffff"; g.stroke();
+    if (labels) { g.font = `800 ${10 / scale}px Nunito, Cairo, sans-serif`; g.textAlign = "center"; g.fillStyle = "#fff"; g.fillText(f.name, toPx(f.x), toPx(f.z) - 8 / scale); }
   }
   if (st.objective) {
     const pulse = 6 + Math.sin(st.time * 5) * 2;

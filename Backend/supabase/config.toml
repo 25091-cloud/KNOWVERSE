@@ -10,3 +10,7 @@ enable_anonymous_sign_ins = true
 # The function checks the player's access token itself (auth.getUser), which also works with the
 # new publishable/secret API keys that the platform's built-in JWT check does not understand.
 verify_jwt = false
+
+[functions.tutor]
+# Same reason as above: the function checks the player's access token itself.
+verify_jwt = false

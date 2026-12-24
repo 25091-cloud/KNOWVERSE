@@ -53,7 +53,8 @@ function parseAnswers(v: unknown): string[][] {
   });
 }
 
-function parseQuestion(v: unknown): Question {
+/** One stored question (adventures, tutor exercises, revision). Callers validate the result. */
+export function parseQuestion(v: unknown): Question {
   const q = obj(v);
   const kind = cleanText(q.kind, "mcq").toLowerCase() as QuestionKind;
   return {

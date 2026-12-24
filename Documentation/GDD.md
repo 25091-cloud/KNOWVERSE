@@ -122,7 +122,8 @@ Splash → Main menu (Continue / New game, Create adventure, Library, Profile, S
 World (HUD: level badge, XP bar, coins, streak, quest tracker, minimap, map/pause buttons, controls) →
 Dialogue → Quiz → Results. Also: World map, Profile (stats, achievements, account), Library (adventures:
 play/delete), Creator → Generating → Preview, Settings (quality, volumes, camera sensitivity, invert Y, FPS
-counter), Pause.
+counter), Pause. Lumi (tutor), Progress (learning dashboard), Friends, Room, Team mission, Quiz battle: see
+[LEARNING_TOGETHER.md](LEARNING_TOGETHER.md).
 
 ### 2.9 Audio
 

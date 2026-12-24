@@ -38,6 +38,7 @@ async function open({ mobile = false, mock = createMock(), offline = false, stor
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource|ERR_|net::/.test(m.text())) errors.push(m.text()); });
   await page.route(`${SUPABASE}/**`, (r) => (offline ? r.abort("internetdisconnected") : mock.handle(r)));
+  await page.routeWebSocket((u) => u.href.startsWith(SUPABASE.replace("https:", "wss:")), (ws) => (offline ? ws.close() : mock.handleSocket(ws)));
   current = { ctx, page };
   await page.goto(`${BASE}?e2e=1`);
   await page.waitForFunction(() => window.__kv?.state().mode === "menu", null, { timeout: 120000 });

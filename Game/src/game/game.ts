@@ -12,24 +12,33 @@ import { Player } from "../actors/player";
 import { Npc } from "../actors/npc";
 import { Character, CHARACTER_MODEL } from "../actors/character";
 import { GUARDIAN_PALETTE, HEROES, heroById, NPC_PALETTES } from "../actors/heroes";
+import { Lumi, LUMI_NAME } from "../actors/lumi";
 import { AudioManager } from "../audio/audio";
 import { Speech } from "../audio/speech";
 import { Auth } from "../backend/auth";
 import { CloudSync } from "../backend/sync";
+import { Learning, type QuestionRef } from "../backend/learning";
+import { Multiplayer } from "../backend/multiplayer";
+import { ServerError } from "../backend/rpc";
+import { TutorClient, type TutorPractice } from "../backend/tutor";
 import { AdventureGenerator, GenerationError, MAX_HISTORY, type GenerationProgress, type HistoryItem } from "../backend/generator";
-import { applyMission, claimDaily, openChest, type MissionOutcome } from "../core/completion";
+import { applyMission, claimDaily, newId, openChest, type MissionOutcome } from "../core/completion";
 import { challengeFor, challengeValue, ensureToday, evaluateAchievements, visibleStreak, type AchievementDef } from "../core/learning";
 import { cumulativeXpForLevel, xpToNextLevel } from "../core/progression";
 import { QuestSession, type AnswerFeedback } from "../core/quest";
 import { requestBody, type AdventureRequest } from "../core/request";
 import { newSave, playerLevel, progressFor, type PlayerSave, type SavedMission, type Settings } from "../core/save";
-import { findMission, missionKey, type Adventure, type Mission } from "../core/types";
+import { findMission, missionKey, type Adventure, type Mission, type Question } from "../core/types";
 import { subjectKey } from "../core/learningModes";
 import { UI } from "../ui/ui";
 import { Hud } from "../ui/hud";
+import { Dashboard } from "../ui/dashboard";
+import { TogetherScreens } from "../ui/togetherScreens";
+import { TutorScreens } from "../ui/tutorScreens";
 import { Screens } from "../ui/screens";
 import { QuestDirector, type Offer } from "./director";
-import { Library, SaveStore, STARTER } from "./store";
+import { RemotePlayers } from "./remotePlayers";
+import { Library, SaveStore, STARTER, storage } from "./store";
 
 export type Mode = "loading" | "menu" | "hero" | "play" | "dialogue" | "quiz" | "results" | "cinematic";
 
@@ -46,6 +55,18 @@ const NPC_ROLES = ["Villager", "Forest Ranger", "Ferry Keeper", "Scholar", "Temp
 
 const INTERACT_RADIUS = 2.6;
 
+/** Exercises outside the missions: Lumi's practice sets and the revision of earlier mistakes. They give no XP. */
+export interface PracticeRun {
+  kind: "practice" | "review";
+  title: string;
+  /** Practice: the id of the set on the server. */
+  id: string;
+  /** Revision: where each question comes from. */
+  refs: QuestionRef[];
+  /** Where to go afterwards (default: the world). */
+  back: (() => void) | null;
+}
+
 export class Game {
   readonly ui: UI;
   readonly renderer: Renderer;
@@ -60,6 +81,14 @@ export class Game {
   readonly sync: CloudSync;
   readonly generator: AdventureGenerator;
   readonly screens: Screens;
+  readonly learning: Learning;
+  readonly tutor: TutorClient;
+  readonly multiplayer: Multiplayer;
+  readonly tutorScreens: TutorScreens;
+  readonly dashboard: Dashboard;
+  readonly together: TogetherScreens;
+  lumi!: Lumi;
+  remote!: RemotePlayers;
   world!: World;
   player!: Player;
   hud!: Hud;
@@ -68,6 +97,8 @@ export class Game {
   director!: QuestDirector;
   mode: Mode = "loading";
   session: QuestSession | null = null;
+  /** Set while `session` is practice or revision instead of a mission. */
+  practice: PracticeRun | null = null;
   talkingTo: Npc | null = null;
   lastOutcome: MissionOutcome | null = null;
   selectedHero = HEROES[0].id;
@@ -87,7 +118,8 @@ export class Game {
   private currentRegion = -2;
   private cinematic: { until: number; region: number; then: () => void } | null = null;
   private pendingUnlocks: number[] = [];
-  private interactTarget: { kind: "npc"; npc: Npc } | { kind: "chest"; index: number } | null = null;
+  private interactTarget: { kind: "npc"; npc: Npc } | { kind: "chest"; index: number } | { kind: "lumi" } | null = null;
+  private accountId = "";
   private readonly tmp = new THREE.Vector3();
 
   constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement) {
@@ -100,6 +132,28 @@ export class Game {
     this.screens = new Screens(this);
     this.sync = new CloudSync(this.auth, () => this.save, this.library, () => this.onSyncChanged(), () => this.screens.refreshAccount());
     this.generator = new AdventureGenerator({ token: () => this.auth.token() });
+    this.learning = new Learning(this.auth, storage());
+    this.tutor = new TutorClient(this.auth, storage());
+    this.tutorScreens = new TutorScreens(this);
+    this.dashboard = new Dashboard(this);
+    this.together = new TogetherScreens(this);
+    this.multiplayer = new Multiplayer(this.auth, {
+      onSocial: (_s, fresh) => {
+        for (const p of fresh.requests) this.ui.toast(`${p.username} wants to be your friend`, "👋");
+        for (const i of fresh.invites) this.ui.toast(`${i.from.username} invites you to a ${i.mode === "coop" ? "team mission" : "quiz battle"}`, "✉️");
+        this.together.onSocial();
+      },
+      onMatch: (m, old) => {
+        this.remote.setMembers((m?.players ?? []).filter((p) => p.id !== m!.you && !p.left));
+        this.together.onMatch(m, old);
+      },
+      onPose: (id, pose) => this.remote.pose(id, pose),
+      onSay: (id, q) => {
+        this.remote.say(id, `${q.icon} ${q.text}`);
+        this.ui.toast(`${this.multiplayer.match?.players.find((p) => p.id === id)?.username ?? "Player"}: ${q.text}`, q.icon);
+      },
+      onConnection: () => { if (this.multiplayer.match) this.together.onMatch(this.multiplayer.match, this.multiplayer.match); },
+    });
     this.input.onShortcut = (code) => this.shortcut(code);
     this.input.onTouchModeChange = () => this.hudTimer = 1;
     this.ui.onPanelChange = () => this.updateInputEnabled();
@@ -122,9 +176,12 @@ export class Game {
       this.player.teleport(SPAWN.x, SPAWN.z, Math.PI);
       this.player.character.root.visible = false;
       this.spawnNpcs();
+      this.lumi = new Lumi(this.world.collision, this.renderer.scene);
+      this.remote = new RemotePlayers(this.renderer.scene);
       this.hud = new Hud(this.ui.hudLayer, {
         onMap: () => this.screens.openMap(), onMenu: () => this.screens.openPause(), onProfile: () => this.screens.openProfile(),
         onInteract: () => this.input.pressInteract(), onJump: () => this.input.pressJump(), onClaimDaily: () => this.claimDaily(), onResume: () => this.resumeMission(),
+        onTutor: () => this.openTutor(), onTogether: () => this.together.open(),
       });
       this.bindAdventure(this.save.activeAdventureId, true);
       loading.progress(1);
@@ -134,20 +191,37 @@ export class Game {
       return;
     }
     // Restore the session (local) and sync in the background; offline play never waits for the network.
-    this.auth.onChange(() => { this.screens.refreshAccount(); });
+    this.auth.onChange(() => { this.screens.refreshAccount(); this.onAccount(); });
     void this.auth.init().then(async () => {
       if (!this.auth.signedIn && this.auth.configured) await this.auth.signInAsGuest();
       this.sync.request();
     });
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) { this.persist(); void this.audio.ctx?.suspend(); }
-      else { void this.audio.ctx?.resume(); this.sync.request(); }
+      else { void this.audio.ctx?.resume(); this.sync.request(); this.multiplayer.wake(); }
     });
     window.addEventListener("pagehide", () => this.persist());
     this.renderer.canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); this.ui.toast("Graphics were interrupted — restoring…", "⚠️"); });
     requestAnimationFrame((t) => this.frame(t));
     this.toMenu();
     if (new URLSearchParams(location.search).has("e2e")) installTestHooks(this);
+  }
+
+  /** Another account (or none): statistics, conversations and rooms belong to one player. */
+  private onAccount() {
+    const id = this.auth.userId;
+    if (id === this.accountId) return;
+    this.accountId = id;
+    this.learning.stats = null;
+    this.tutorScreens.reset();
+    void this.multiplayer.start().catch((e) => console.warn("[Knowverse] Multiplayer is not available", e));
+  }
+
+  /** Signs in as a guest when needed; false when the server cannot be reached. */
+  async ensureOnline(): Promise<boolean> {
+    if (!this.auth.configured) return false;
+    if (!this.auth.signedIn) await this.auth.signInAsGuest();
+    return !!(await this.auth.token());
   }
 
   private spawnNpcs() {
@@ -299,6 +373,9 @@ export class Game {
       if (code === "KeyM") { this.screens.openMap(); return true; }
       if (code === "KeyP") { this.screens.openProfile(); return true; }
       if (code === "KeyL") { this.screens.openLibrary(); return true; }
+      if (code === "KeyT") { this.openTutor(); return true; }
+      if (code === "KeyF") { this.together.open(); return true; }
+      if (code === "KeyB") { this.dashboard.open(); return true; }
     }
     return false;
   }
@@ -371,6 +448,98 @@ export class Game {
     this.openQuiz();
   }
 
+  // ------------------------------------------------------------------------------- tutor and practice
+
+  /** Lumi, from the world, the HUD or a mission question (then she knows which question is on the screen). */
+  openTutor(mode: "hint" | "explain" | "ask" | null = null) {
+    const ref = this.mode === "quiz" ? this.questionRef() : null, s = this.session;
+    if (ref && s?.question) {
+      const a = s.currentAnswer(), q = s.question, answered = s.state === "showingFeedback";
+      const given = !answered ? "" : q.kind === "mcq" ? s.options()[a.displayIndex] ?? "" : (a.text ?? []).join(" · ");
+      this.speech.stopSpeaking();
+      this.tutorScreens.open({ question: { ...ref, answered, given }, questionText: q.text, mode: mode ?? "ask" });
+      return;
+    }
+    this.lumi.talking = true;
+    this.tutorScreens.open();
+  }
+
+  /** The question on the screen as the server knows it; null for Lumi's own exercises. */
+  questionRef(): QuestionRef | null {
+    const s = this.session;
+    if (!s?.question) return null;
+    if (this.practice) return this.practice.kind === "review" ? this.practice.refs[s.index] ?? null : null;
+    return { adventureId: this.adventure.id, missionKey: missionKey(s.mission), index: s.index };
+  }
+
+  /** Language for speaking and listening: in a revision each question can come from another adventure. */
+  get questionLang(): string { const ref = this.questionRef(); return (ref && this.library.get(ref.adventureId)?.speechLang) || this.adventure.speechLang; }
+
+  startPractice(p: TutorPractice, back: (() => void) | null = () => this.openTutor()) {
+    this.runPractice({ kind: "practice", title: p.topic, id: p.id, refs: [], back }, p.questions);
+  }
+
+  /** Asks Lumi for exercises on a topic (dashboard buttons), with a cancel button while she writes. */
+  async practiseTopic(adventureId: string, topic: string, back: (() => void) | null = null) {
+    const p = await this.withLumi("Lumi is writing exercises for you…", async (signal) => this.tutor.practice(adventureId, topic, signal));
+    if (p) this.startPractice(p, back);
+  }
+
+  /** The questions the player got wrong, again. */
+  async startReview(back: (() => void) | null = null) {
+    const list = await this.withLumi("Collecting the questions to revise…", async () => { await this.sync.flush(6000); return this.learning.mistakes(8); });
+    if (!list) return;
+    if (!list.length) { this.ui.toast("No open mistakes. Well done!", "🎉"); return; }
+    this.runPractice({ kind: "review", title: "Revision", id: newId(), refs: list.map((m) => m.ref), back }, list.map((m) => m.question));
+  }
+
+  private async withLumi<T>(message: string, work: (signal: AbortSignal) => Promise<T>): Promise<T | null> {
+    const ctrl = new AbortController();
+    const panel = this.screens.lumiWorking(message, () => ctrl.abort());
+    this.ui.openPanel(panel, { closable: false });
+    try {
+      if (!(await this.ensureOnline())) throw new ServerError("offline", "No connection to the server. Check your internet connection and try again.");
+      const v = await work(ctrl.signal);
+      return ctrl.signal.aborted ? null : v;
+    } catch (e) {
+      if (!ctrl.signal.aborted) this.ui.toast(e instanceof ServerError ? e.message : "Something went wrong. Please try again.", "⚠️");
+      if (!(e instanceof ServerError)) console.error(e);
+      return null;
+    } finally { this.ui.closeTop(panel); }
+  }
+
+  private runPractice(run: PracticeRun, questions: Question[]) {
+    if (!questions.length) return;
+    // A mission on the screen is saved first; practice never touches the saved mission.
+    if (this.session && !this.practice && this.mode === "quiz") this.leaveMission();
+    if (this.mode === "menu" || this.mode === "hero") { void this.audio.unlock().then(() => this.audio.startMusic()); this.clearLineup(); this.enterWorld(false); }
+    this.practice = run;
+    const mission: Mission = {
+      id: 0, levelId: 0, isFinal: false, title: run.kind === "review" ? "Revision of your mistakes" : `Practice: ${run.title}`, description: "",
+      npc: { name: LUMI_NAME, role: "Lantern Keeper", greeting: "", offer: "", completion: "" }, questions,
+    };
+    this.session = new QuestSession(mission, (Date.now() ^ (Math.random() * 0x7fffffff)) >>> 0);
+    this.session.start();
+    this.openQuiz();
+  }
+
+  private finishPractice(session: QuestSession, run: PracticeRun) {
+    const answers = session.originalAnswers(), texts = session.textAnswers();
+    if (run.kind === "practice") void this.learning.submitPractice(run.id, answers, texts);
+    else void this.learning.submitReview(run.id, run.refs.map((ref, i) => ({ ref, choice: answers[i], text: texts[i] ?? null })));
+    this.mode = "results";
+    this.ui.openPanel(this.screens.practiceResults(session, run), { closable: false, replace: true });
+    this.audio.chime("reward");
+  }
+
+  /** Ends practice (finished or stopped) and goes back to where it was started. */
+  closePractice(goBack = true) {
+    const back = this.practice?.back;
+    this.practice = null;
+    this.endQuizUi();
+    if (goBack) back?.();
+  }
+
   private openQuiz() {
     this.mode = "quiz";
     this.ui.setOverlay(null);
@@ -391,6 +560,7 @@ export class Game {
 
   /** Continues the saved mission exactly where it stopped (switching adventure and entering the world if needed). */
   resumeMission(): boolean {
+    this.practice = null;
     const found = this.savedMission();
     const session = found ? QuestSession.restore(found.mission, found.saved) : null;
     if (!found || !session) {
@@ -418,6 +588,7 @@ export class Game {
 
   /** Writes the running mission to the save (called after every answer, so closing the game loses nothing). */
   private saveMissionProgress() {
+    if (this.practice) return;
     const s = this.session;
     const snap = s?.snapshot();
     if (!s || !snap) return;
@@ -460,6 +631,7 @@ export class Game {
 
   /** Pause menu → "Save & leave": keeps the saved attempt and returns to the world. */
   leaveMission() {
+    if (this.practice) { this.closePractice(false); return; }
     if (!this.session) return;
     this.saveMissionProgress();
     this.endQuizUi();
@@ -491,6 +663,7 @@ export class Game {
 
   private finishMission() {
     const session = this.session!;
+    if (this.practice) { this.finishPractice(session, this.practice); return; }
     const now = new Date();
     const outcome = applyMission(this.save, this.adventure, session, REGION_COUNT, now);
     this.lastOutcome = outcome;
@@ -631,6 +804,8 @@ export class Game {
     this.resetting = true;
     this.saveStore.clear();
     this.library.clearLocal();
+    this.learning.clearLocal();
+    this.tutor.clearLocal();
     location.reload();
   }
 
@@ -643,11 +818,14 @@ export class Game {
     if (this.auth.signedIn && !this.auth.isGuest) await this.sync.flush().catch(() => undefined);
     this.resetting = true;
     const settings = { ...this.save.settings };
+    if (this.multiplayer.inMatch) await this.multiplayer.leave().catch(() => undefined);
     if (this.auth.signedIn) await this.auth.signOut();
     const fresh = newSave();
     fresh.settings = settings;
     this.saveStore.write(fresh);
     this.library.clearLocal();
+    this.learning.clearLocal();
+    this.tutor.clearLocal();
     location.reload();
   }
 
@@ -707,6 +885,9 @@ export class Game {
       n.character.root.visible = d < this.renderer.profile.viewDistance * 0.6;
       n.update(dt, p.x, p.z, d < animDist);
     }
+    this.lumi.update(dt, this.mode === "menu" || this.mode === "hero" ? cam.x : p.x, this.mode === "menu" || this.mode === "hero" ? cam.z : p.z);
+    this.remote.update(dt);
+    if (this.mode !== "menu" && this.mode !== "hero" && this.mode !== "loading") this.multiplayer.move({ x: p.x, z: p.z, h: this.player.heading, s: this.player.speed01 });
     this.world.update(dt, this.mode === "menu" ? new THREE.Vector3(0, 0, 0) : p, this.renderer.camera);
 
     this.fps.acc += dt; this.fps.frames++;
@@ -742,7 +923,7 @@ export class Game {
 
   private updateInteraction() {
     const p = this.player.position;
-    type Target = { kind: "npc"; npc: Npc } | { kind: "chest"; index: number };
+    type Target = { kind: "npc"; npc: Npc } | { kind: "chest"; index: number } | { kind: "lumi" };
     let best = null as Target | null, bestD = INTERACT_RADIUS;
     for (const n of this.npcs) {
       const d = Math.hypot(n.position.x - p.x, n.position.z - p.z);
@@ -754,10 +935,13 @@ export class Game {
       const d = Math.hypot(c.x - p.x, c.z - p.z);
       if (d < bestD) { bestD = d; best = { kind: "chest", index: i }; }
     }
+    const dl = Math.hypot(this.lumi.position.x - p.x, this.lumi.position.z - p.z);
+    if (dl < bestD) best = { kind: "lumi" };
     this.interactTarget = best;
     if (this.input.consumeInteract() && best) {
       if (best.kind === "npc") this.openDialogue(best.npc);
-      else this.openChestAt(best.index);
+      else if (best.kind === "chest") this.openChestAt(best.index);
+      else { this.player.face(this.lumi.position.x, this.lumi.position.z); this.audio.chime("quest"); this.openTutor(); }
     }
   }
 
@@ -771,9 +955,13 @@ export class Game {
     const t = this.interactTarget;
     if (t?.kind === "npc") prompt = `Talk to ${this.npcName(t.npc, this.director.offerFor(t.npc.site))}`;
     else if (t?.kind === "chest") prompt = "Open treasure chest";
+    else if (t?.kind === "lumi") prompt = `Talk to ${LUMI_NAME}, your tutor`;
     const target = obj.site ? this.npcs.find((n) => n.site === obj.site) : null;
     const saved = this.mode === "play" ? this.savedMission() : null;
+    const social = this.multiplayer.social, room = this.multiplayer.inMatch ? this.multiplayer.match : null;
     this.hud.update({
+      news: (social?.incoming.length ?? 0) + (social?.invites.length ?? 0),
+      room: room ? `${room.code.slice(0, 3)}-${room.code.slice(3)} · ${room.players.length} player${room.players.length === 1 ? "" : "s"}` : null,
       name: s.username, level, xpIn: s.totalXp - cumulativeXpForLevel(level), xpNeed: xpToNextLevel(level), coins: s.coins,
       streak: visibleStreak(s, now), levelTitle: obj.levelTitle, objective: obj.text,
       distance: target ? Math.hypot(target.position.x - this.player.position.x, target.position.z - this.player.position.z) : null,
@@ -794,6 +982,7 @@ export class Game {
       chests: CHESTS.map((c) => this.save.claimedRewards.includes(`chest:${c.id}`)),
       locked: REGIONS.map((r) => this.world.collision.locked.has(r.index)),
       objective: t ? { x: t.position.x, z: t.position.z } : null,
+      tutor: { x: this.lumi.position.x, z: this.lumi.position.z }, friends: this.remote.list(),
       time: this.elapsed,
     };
   }
@@ -818,6 +1007,9 @@ function installTestHooks(game: Game) {
       activeMission: game.save.activeMission ? { key: game.save.activeMission.missionKey, adventure: game.save.activeMission.adventureId, index: game.save.activeMission.index, state: game.save.activeMission.state } : null,
       question: game.session?.question ? { index: game.session.index, kind: game.session.question.kind, skill: game.session.question.skill, state: game.session.state } : null,
       history: game.save.questionHistory.length,
+      practice: game.practice?.kind ?? null, lumi: { x: game.lumi.position.x, z: game.lumi.position.z },
+      match: game.multiplayer.match ? { id: game.multiplayer.match.id, code: game.multiplayer.match.code, status: game.multiplayer.match.status, phase: game.multiplayer.match.phase, round: game.multiplayer.match.round, connected: game.multiplayer.connected, players: game.multiplayer.match.players.length } : null,
+      friendsInWorld: game.remote.list(), room: game.multiplayer.present.size,
     }),
     teleport: (x: number, z: number) => { game.player.teleport(x, z); game.rig.snap(game.player.position); },
     correctIndex: () => game.session?.correctDisplayIndex() ?? -1,

@@ -1,5 +1,8 @@
 # KNOWVERSE architecture
 
+> This page describes the Unity client and the shared backend. The mobile game is described in [GDD.md](GDD.md), and its
+> tutor, multiplayer and dashboard in [LEARNING_TOGETHER.md](LEARNING_TOGETHER.md).
+
 KNOWVERSE is a single-scene Unity game. Almost everything (the world, characters, UI, audio) is generated
 from code at runtime, so the repository has no binary art assets and the project opens on any Unity 6
 editor. The AI writes learning content into fixed world systems; it never writes code or geometry.
@@ -126,6 +129,9 @@ Achievements, the learning streak (consecutive days with a passed mission) and l
 | `achievements` | Unlocked achievements |
 | `mission_attempts`, `reward_claims` | Server-graded history and idempotent reward claims |
 | `adventure_generations`, `adventure_generation_levels` | AI generation jobs, partial levels and the daily quota |
+| `question_results` | One row per answered question. Feeds the tutor and the dashboard |
+| `tutor_conversations`, `tutor_messages`, `tutor_usage`, `tutor_practice` | The AI tutor: conversations, limits, prepared exercises |
+| `friendships`, `multiplayer_sessions`, `multiplayer_players`, `multiplayer_answers`, `multiplayer_invites` | Friends, rooms and matches. No direct access for clients |
 
 Row-level security is on for every table. Players can read their own rows and public adventures. Progress
 and rewards can only change through the functions `submit_mission_result`, `claim_reward`,
@@ -186,7 +192,8 @@ Limitations:
 - **Known limitation:** the client needs the questions and correct answers to play offline, so a modified
   client could always submit perfect answers. The server re-grades against the stored answers, which stops
   forged XP amounts but cannot stop a player who reads the answers. This is acceptable for a learning game;
-  a competitive mode would need server-held answers.
+  a competitive mode needs server-held answers. Team missions and quiz battles therefore run on the server: a snapshot
+  holds no answer until the round is closed (see [LEARNING_TOGETHER.md](LEARNING_TOGETHER.md)).
 
 ## Placeholder content
 

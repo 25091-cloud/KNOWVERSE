@@ -104,7 +104,7 @@ export function createClaudeGenerator(opts: ClaudeOptions): JsonGenerator {
             effort: opts.effort ?? "medium",
             format: { type: "json_schema", schema: req.schema },
           },
-          system: SYSTEM_PROMPT,
+          system: req.system ?? SYSTEM_PROMPT,
           messages: [{ role: "user", content: req.prompt }],
         },
         { signal: req.signal },

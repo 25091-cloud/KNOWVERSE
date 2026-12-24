@@ -14,7 +14,8 @@ export const STARTER: Adventure = loadAdventure(starterJson);
 export interface KeyValueStore { getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem(k: string): void }
 const memory = new Map<string, string>();
 const fallback: KeyValueStore = { getItem: (k) => memory.get(k) ?? null, setItem: (k, v) => void memory.set(k, v), removeItem: (k) => void memory.delete(k) };
-function storage(): KeyValueStore {
+/** The browser's storage, or memory when it is blocked. */
+export function storage(): KeyValueStore {
   try { const s = globalThis.localStorage; s.setItem("kv_probe", "1"); s.removeItem("kv_probe"); return s; } catch { return fallback; }
 }
 

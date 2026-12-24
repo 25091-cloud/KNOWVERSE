@@ -2,6 +2,7 @@
 // interaction prompt, touch controls (joystick visual, jump / talk buttons) and an optional FPS meter.
 import { button, fmt, h } from "./dom";
 import { drawMinimap, type MapState } from "./minimap";
+import { lumiPortrait } from "./lumiPortrait";
 import type { JoystickState } from "../engine/input";
 
 export interface HudState {
@@ -11,9 +12,13 @@ export interface HudState {
   prompt: string | null; touch: boolean; fps: string | null;
   /** "Mission title · 3/5" when an unfinished mission is saved. */
   resume: string | null;
+  /** Friend requests and invitations waiting. */
+  news: number;
+  /** "Room ABC-DEF · 2 players" while the player is in a multiplayer room. */
+  room: string | null;
 }
 
-export interface HudCallbacks { onMap(): void; onMenu(): void; onProfile(): void; onInteract(): void; onJump(): void; onClaimDaily(): void; onResume(): void }
+export interface HudCallbacks { onMap(): void; onMenu(): void; onProfile(): void; onInteract(): void; onJump(): void; onClaimDaily(): void; onResume(): void; onTutor(): void; onTogether(): void }
 
 export class Hud {
   readonly el: HTMLElement;
@@ -44,10 +49,16 @@ export class Hud {
     r.dailyClaim = button("Claim", () => cb.onClaimDaily(), "btn small green hidden");
     r.resumeText = h("span", { dir: "auto" });
     r.resume = h("button", { class: "resume hidden", type: "button", "data-test": "hud-resume", onClick: (e: Event) => { e.stopPropagation(); cb.onResume(); } }, h("b", null, "▶ Continue mission"), r.resumeText);
-    const tracker = h("div", { class: "tracker" }, r.resume, r.levelTitle, r.objective, h("div", { class: "bar", style: "height:6px" }, r.completion),
+    r.roomText = h("span", { dir: "auto" });
+    r.room = h("button", { class: "resume room hidden", type: "button", "data-test": "hud-room", onClick: (e: Event) => { e.stopPropagation(); cb.onTogether(); } }, h("b", null, "👥 Back to your room"), r.roomText);
+    r.news = h("i", { class: "news hidden" });
+    const together = button(h("span", null, "👥", r.news), () => cb.onTogether(), "icon-btn", { title: "Play together (F)", "aria-label": "Friends and multiplayer", "data-test": "hud-together" });
+    const tutor = button(lumiPortrait(34), () => cb.onTutor(), "icon-btn lumi-btn", { title: "Ask Lumi (T)", "aria-label": "Ask Lumi, your tutor", "data-test": "hud-tutor" });
+    const tracker = h("div", { class: "tracker" }, r.room, r.resume, r.levelTitle, r.objective, h("div", { class: "bar", style: "height:6px" }, r.completion),
       h("div", { class: "daily" }, "📅", r.dailyText, h("div", { class: "bar gold" }, r.dailyBar), r.dailyClaim));
     const right = h("div", { class: "hud-right" },
       h("div", { class: "hud-buttons" },
+        tutor, together,
         button("🗺️", () => cb.onMap(), "icon-btn", { title: "Map (M)", "aria-label": "Map" }),
         button("☰", () => cb.onMenu(), "icon-btn", { title: "Menu (Esc)", "aria-label": "Menu" })),
       this.minimap, tracker);
@@ -89,6 +100,10 @@ export class Hud {
     r.fps.classList.toggle("hidden", !s.fps);
     r.resume.classList.toggle("hidden", !s.resume);
     r.resumeText.textContent = s.resume ?? "";
+    r.room.classList.toggle("hidden", !s.room);
+    r.roomText.textContent = s.room ?? "";
+    r.news.classList.toggle("hidden", !s.news);
+    r.news.textContent = String(s.news);
     if (s.fps) r.fps.textContent = s.fps;
   }
 

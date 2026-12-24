@@ -5,6 +5,7 @@ import "@fontsource/nunito/900.css";
 import "@fontsource/cairo/600.css";
 import "@fontsource/cairo/800.css";
 import "./ui/styles.css";
+import "./ui/expansion.css";
 import { Capacitor } from "@capacitor/core";
 import { Game } from "./game/game";
 

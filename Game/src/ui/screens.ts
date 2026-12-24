@@ -1,5 +1,5 @@
 // Every screen and panel of the game. All adventure text (AI-generated or not) is inserted as text nodes.
-import type { Game } from "../game/game";
+import type { Game, PracticeRun } from "../game/game";
 import type { Npc } from "../actors/npc";
 import type { Offer } from "../game/director";
 import type { MissionOutcome } from "../core/completion";
@@ -18,6 +18,8 @@ import { GenerationError } from "../backend/generator";
 import { REGIONS, REGION_COUNT } from "../world/layout";
 import { button, clear, fmt, h, text } from "./dom";
 import { drawFullMap, MARKER_COLORS } from "./minimap";
+import { lumiPortrait } from "./lumiPortrait";
+import { adventureDifficulty, levelName, subjectLevel } from "../core/insights";
 
 const TIPS = [
   "Talk to villagers with a golden ! above their heads to start a mission.",
@@ -25,6 +27,8 @@ const TIPS = [
   "Barriers only open when you complete the levels before them.",
   "Answer explanations are part of the lesson — read them!",
   "Create your own adventure about any subject with the AI World Creator.",
+  "Lumi, the lantern spirit in the village, explains any question you got wrong.",
+  "Open a room and solve a team mission with up to three friends.",
   "Learn every day to grow your 🔥 streak.",
 ];
 
@@ -58,6 +62,7 @@ export class Screens {
           () => { if (!g.resumeMission()) g.ui.setScreen(this.menu()); }, "btn", { autofocus: true, "data-test": "menu-resume" }) : null,
         button(hasSave ? "🌍  Continue exploring" : "▶  Play", () => g.play(), saved ? "btn secondary" : "btn", { autofocus: !saved, "data-test": "play" }),
         button("📖  Adventures", () => { void g.audio.unlock(); this.openLibrary(); }, "btn secondary"),
+        hasSave ? h("div", { class: "menu-pair" }, button("📊  Progress", () => { void g.audio.unlock(); g.dashboard.open(); }, "btn secondary", { "data-test": "menu-dashboard" }), button("👥  Friends", () => { void g.audio.unlock(); g.together.open(); }, "btn secondary", { "data-test": "menu-together" })) : null,
         button("✨  Create with AI", () => { void g.audio.unlock(); this.openCreator(); }, "btn secondary"),
         hasSave ? button("🧑  Change hero", () => { void g.audio.unlock().then(() => g.audio.startMusic()); g.toHeroSelect(); }, "btn secondary") : null,
         button("⚙️  Settings", () => this.openSettings(), "btn secondary"),
@@ -161,7 +166,10 @@ export class Screens {
     const g = this.game;
     const s = g.session!;
     const q = s.question!;
-    const lang = g.adventure.speechLang;
+    const lang = g.questionLang;
+    const practice = g.practice;
+    // Lumi helps with every question the server knows, but final challenges are the player's alone until they answer.
+    const canAsk = g.questionRef() !== null;
     const panel = h("div", { class: "panel quiz", "data-test": "quiz", "data-kind": q.kind });
     const footer = h("div", { class: "quiz-footer" });
     const done = s.state === "showingFeedback";
@@ -197,14 +205,16 @@ export class Screens {
     let showFeedback: (fb: AnswerFeedback) => void;
     const finishFeedback = (fb: AnswerFeedback, anchor: HTMLElement | null) => {
       revealTranscript?.();
-      if (fb.correct && anchor && !done) { const rect = anchor.getBoundingClientRect(); g.ui.floatText(`+${fb.xp} XP`, rect.right - 90, rect.top); }
+      if (fb.correct && anchor && !done && !practice) { const rect = anchor.getBoundingClientRect(); g.ui.floatText(`+${fb.xp} XP`, rect.right - 90, rect.top); }
       const last = s.isLast;
       footer.replaceChildren(
         h("div", { class: `explain ${fb.correct ? "good" : "bad"}`, "data-test": "feedback" },
-          h("b", null, fb.correct ? `✅ Correct!${fb.xp ? `  +${fb.xp} XP` : ""}` : "❌ Not quite."),
+          h("b", null, fb.correct ? `✅ Correct!${fb.xp && !practice ? `  +${fb.xp} XP` : ""}` : "❌ Not quite."),
           !fb.correct && q.kind !== "mcq" ? h("div", { class: "expected" }, "Correct answer: ", h("code", { dir: "auto" }, fb.expected)) : null,
           h("span", { dir: "auto" }, fb.explanation)),
-        h("div", { class: "row end", style: "margin-top:14px" }, button(last ? "See results  ▶" : "Next question  ▶", () => g.next(), "btn", { "data-test": "next", autofocus: true })));
+        h("div", { class: "row end", style: "margin-top:14px" },
+          canAsk ? button(h("span", { class: "with-lumi" }, lumiPortrait(24), fb.correct ? "Ask Lumi why" : "Explain my mistake"), () => g.openTutor("explain"), fb.correct ? "btn ghost small" : "btn secondary", { "data-test": "explain-mistake" }) : null,
+          button(last ? "See results  ▶" : "Next question  ▶", () => g.next(), "btn", { "data-test": "next", autofocus: true })));
       requestAnimationFrame(() => (footer.querySelector("[data-test=next]") as HTMLElement | null)?.focus());
       g.keyHandler = (code) => {
         if (!g.ui.isTop(panel)) return false;
@@ -319,8 +329,9 @@ export class Screens {
 
     panel.append(
       h("div", { class: "top" },
-        h("span", { class: `badge ${s.mission.isFinal ? "blue" : "gold"}` }, s.mission.isFinal ? "⭐ Final" : "📜 Mission"),
+        h("span", { class: `badge ${s.mission.isFinal ? "blue" : "gold"}` }, practice ? (practice.kind === "review" ? "🔁 Revision" : "🎯 Practice") : s.mission.isFinal ? "⭐ Final" : "📜 Mission"),
         dots, h("span", { class: "badge", "data-test": "q-count" }, `${s.index + 1}/${s.count}`),
+        canAsk && !done && !s.mission.isFinal ? button("💡 Hint", () => { if (s.state === "awaitingAnswer") g.openTutor("hint"); }, "close hint-btn", { "aria-label": "Ask Lumi for a hint", "data-test": "ask-hint" }) : null,
         button("⏸", () => this.openMissionPause(), "close", { "aria-label": "Pause mission", title: "Pause (Esc)", "data-test": "pause-mission" })),
       h("div", { class: "quiz-meta" },
         h("span", { class: "muted", dir: "auto", style: "font-weight:800" }, s.mission.title),
@@ -338,6 +349,13 @@ export class Screens {
     const s = g.session;
     if (!s || g.mode !== "quiz") return;
     g.speech.stopSpeaking();
+    if (g.practice) {
+      g.ui.openPanel(g.ui.panel("Practice paused", [
+        h("p", { class: "sub" }, "If you stop now, the answers of this round are not counted."),
+        h("div", { class: "stack" }, button("▶  Resume", () => g.ui.closePanel(), "btn wide", { autofocus: true, "data-test": "resume-mission" }), button("✖  Stop practice", () => g.closePractice(), "btn danger wide", { "data-test": "stop-practice" })),
+      ], { close: false }));
+      return;
+    }
     g.ui.openPanel(g.ui.panel("Mission paused", [
       text("p", s.mission.title, "sub"),
       h("div", { class: "card" },
@@ -435,6 +453,23 @@ export class Screens {
         button("Continue", () => g.closeResults(), "btn", { autofocus: true, "data-test": "results-continue" })));
   }
 
+  /** After practice or revision: no XP, but every mistake with its explanation. */
+  practiceResults(s: QuestSession, run: PracticeRun) {
+    const g = this.game, right = s.correctCount, all = right === s.count;
+    g.keyHandler = (code) => (code === "Enter" || code === "NumpadEnter" ? (g.closePractice(), true) : code === "Escape");
+    return h("div", { class: "panel results", "data-test": "practice-results" }, lumiPortrait(84),
+      h("h1", null, all ? "Every one right!" : right * 2 >= s.count ? "Good work!" : "Every try helps!"),
+      h("div", { class: "score" }, `${right} / ${s.count}`),
+      h("p", { class: "muted" }, run.kind === "review" ? (right ? `${right} question${right === 1 ? "" : "s"} cleared from your list of mistakes.` : "They stay on your list. Read the explanations and try again later.") : "Practice gives no XP. It sharpens your topics and sets the difficulty of the next exercises."),
+      h("div", { class: "review" }, ...s.review().map((r) => h("div", { class: `item${r.correct ? "" : " bad"}` }, text("div", r.question.text, ""), h("div", { class: "muted", dir: "auto" }, `${r.correct ? "✅" : "❌"} ${expectedAnswer(r.question)}`), r.correct ? null : h("div", { class: "muted small", dir: "auto" }, r.question.explanation)))),
+      h("div", { class: "row end", style: "margin-top:16px" }, button("Continue", () => g.closePractice(), "btn", { autofocus: true, "data-test": "practice-continue" })));
+  }
+
+  lumiWorking(message: string, cancel: () => void) {
+    const el = h("div", { class: "panel lumi-working", "data-test": "lumi-working" }, lumiPortrait(110), h("b", null, message), h("div", { class: "thinking" }, h("i"), h("i"), h("i")), button("Cancel", () => { cancel(); this.game.ui.closeTop(el); }, "btn ghost small"));
+    return el;
+  }
+
   // ------------------------------------------------------------------------------------ panels
 
   openPause() {
@@ -445,6 +480,9 @@ export class Screens {
         button("▶  Resume", () => g.ui.closePanel(), "btn wide", { autofocus: true }),
         saved ? button(`📜  Continue mission: ${saved.mission.title}`, () => { g.ui.closePanel(); g.resumeMission(); }, "btn secondary wide", { "data-test": "pause-resume-mission" }) : null,
         button("🗺️  World map", () => this.openMap(), "btn secondary wide"),
+        button("🏮  Ask Lumi, your tutor", () => { g.ui.closePanel(); g.openTutor(); }, "btn secondary wide", { "data-test": "pause-tutor" }),
+        button("📊  Learning dashboard", () => g.dashboard.open(), "btn secondary wide", { "data-test": "pause-dashboard" }),
+        button("👥  Play together", () => g.together.open(), "btn secondary wide", { "data-test": "pause-together" }),
         button("🧑  Profile & achievements", () => this.openProfile(), "btn secondary wide"),
         button("📖  Adventures", () => this.openLibrary(), "btn secondary wide"),
         button("✨  Create with AI", () => this.openCreator(), "btn secondary wide"),
@@ -577,6 +615,12 @@ export class Screens {
     ], { wide: true }), { replace: fresh });
   }
 
+  /** From the dashboard: a new adventure on a subject at the difficulty the player is ready for. */
+  openCreatorFor(subject: string, difficulty: AdventureRequest["difficulty"]) {
+    const d = detectCategory(subject);
+    this.openCreator({ ...defaultRequest(), subject, difficulty, category: d.category, modes: defaultModes(d.category), targetLanguage: autoTarget(subject, d.category) });
+  }
+
   openCreator(prefill: AdventureRequest = defaultRequest()) {
     const g = this.game;
     const r: AdventureRequest = { ...prefill, modes: [...prefill.modes] };
@@ -593,6 +637,20 @@ export class Screens {
 
     const subject = h("input", { type: "text", maxLength: 120, placeholder: "e.g. Python, French, The Solar System…", value: r.subject, autofocus: true, "data-test": "subject",
       onInput: () => { r.subject = subject.value; detect(); } }) as HTMLInputElement;
+    // Difficulty follows the player's results on this subject until they choose one themselves.
+    const advice = h("div", { class: "muted small hidden", "data-test": "difficulty-advice" });
+    const difficulty = sel("Difficulty", "difficulty", DIFFICULTIES.map((v) => ({ v, l: v })));
+    const difficultySelect = difficulty.querySelector("select") as HTMLSelectElement;
+    let difficultyChosen = prefill.subject.trim() !== "";
+    difficultySelect.addEventListener("change", () => { difficultyChosen = true; });
+    const advise = () => {
+      const level = subjectLevel(g.learning.loadCache(), r.subject);
+      advice.classList.toggle("hidden", level === null);
+      if (level === null) return;
+      const d = adventureDifficulty(level);
+      advice.textContent = `Your results in ${r.subject.trim()} are at ${levelName(level)} level, so ${d} fits you.`;
+      if (!difficultyChosen) { r.difficulty = d; difficultySelect.value = d; }
+    };
     const chips = h("div", { class: "chips" }, ...QUICK_PICKS.map((name) => button(name, () => { subject.value = name; r.subject = name; manualCategory = false; detect(); }, "chip", { "data-test": `pick-${name}` })));
     const detected = h("div", { class: "detected", "data-test": "detected" });
     const segs = (["general", "programming", "language"] as Category[]).map((c) =>
@@ -665,6 +723,7 @@ export class Screens {
     };
 
     const detect = () => {
+      advise();
       if (!manualCategory) setCategory(detectCategory(r.subject).category);
       else { syncTarget(); showDetected(); }
     };
@@ -683,7 +742,8 @@ export class Screens {
         targetField,
         modeBox,
         h("div", { class: "grid2" }, sel("I know", "currentLevel", levels), sel("I want to reach", "targetLevel", levels)),
-        h("div", { class: "grid2" }, sel("Explanations language", "language", LANGUAGES.map((l) => ({ v: l.code, l: l.label }))), sel("Difficulty", "difficulty", DIFFICULTIES.map((v) => ({ v, l: v })))),
+        h("div", { class: "grid2" }, sel("Explanations language", "language", LANGUAGES.map((l) => ({ v: l.code, l: l.label }))), difficulty),
+        advice,
         h("div", { class: "grid2" }, num("Levels", "levelCount", REQUEST_LIMITS.levels), num("Missions per level", "missionsPerLevel", REQUEST_LIMITS.missions)),
         h("div", { class: "grid2" }, num("Questions per mission", "questionsPerMission", REQUEST_LIMITS.questions), num("Final challenge questions", "finalQuestions", REQUEST_LIMITS.finalQuestions)),
         h("label", { class: "field" }, "Notes", notes),
@@ -694,6 +754,7 @@ export class Screens {
     if (prefill.subject.trim() && !prefill.modes.length && prefill.category === "general") detect();
     showDetected();
     renderModes();
+    advise();
   }
 
   openGenerating(request: AdventureRequest) {
@@ -752,7 +813,8 @@ export class Screens {
       h("kbd", null, "Mouse drag"), h("span", null, "Rotate camera (right thumb on touch)"),
       h("kbd", null, "Wheel / pinch"), h("span", null, "Zoom"),
       h("kbd", null, "1–4"), h("span", null, "Answer a question"),
-      h("kbd", null, "M · P · L · Esc"), h("span", null, "Map · Profile · Adventures · Menu"));
+      h("kbd", null, "M · P · L · Esc"), h("span", null, "Map · Profile · Adventures · Menu"),
+      h("kbd", null, "T · F · B"), h("span", null, "Tutor · Friends · Dashboard"));
   }
 
   openTutorial(onDone: () => void) {

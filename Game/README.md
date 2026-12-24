@@ -37,6 +37,17 @@ shown and you can type the phrase.
   progress on the server. Guest progress is deleted only after you tick a confirmation, and you are offered to
   save it with an email first. Settings are kept.
 
+### Lumi, friends and the dashboard
+
+- **Lumi** is an AI tutor in the village. Ask questions, get three hints without the answer, have a mistake explained,
+  or practise at your level.
+- **Friends**: add players by name or code, open a room, walk together, play **team missions** and **quiz battles**.
+- **Progress**: a dashboard with your results, your weak and strong topics, and what to do next.
+
+These three need an internet connection and the server parts from
+[SETUP.md, step 3c](../Documentation/SETUP.md). How they work:
+[LEARNING_TOGETHER.md](../Documentation/LEARNING_TOGETHER.md).
+
 ### No repeated questions
 
 Every answered question is stored (a fingerprint of its normalized content plus a short copy). New adventures
@@ -51,7 +62,7 @@ rely on the prompt alone.
 | 3D | three.js r187 (WebGL 2) |
 | Build | Vite 8 |
 | Android | Capacitor 8 (a native Android app that hosts the game in a full-screen WebView) |
-| Backend | Supabase: Auth (guest + email), Postgres with row-level security, RPCs, Edge Function `generate-adventure` |
+| Backend | Supabase: Auth (guest + email), Postgres with row-level security, RPCs, Edge Function `generate-adventure` and `tutor`, Realtime |
 | Tests | Vitest (unit), Playwright (end-to-end, in real Chromium with WebGL) |
 
 The reasons for this stack are in [Documentation/GDD.md](../Documentation/GDD.md), section 3, "Engine selection".
@@ -106,6 +117,7 @@ To try it on your phone without building an APK, connect the phone to the same W
 | Look around | Drag with the mouse | Drag on the right side of the screen |
 | Zoom | Mouse wheel | Pinch |
 | Answer a question | 1–4 or A–D, then Enter | Tap an answer |
+| Lumi / friends / dashboard | T / F (when nobody is near to talk to) / B | Buttons in the top-right corner, main menu |
 | Map / pause menu | M / Esc (P: profile, L: adventures) | Buttons in the top-right corner |
 
 ## 3. Tests
@@ -114,8 +126,9 @@ To try it on your phone without building an APK, connect the phone to the same W
 npm test
 ```
 
-This runs 54 unit tests: progression, the adventure validator, quests, rewards, achievements, world layout
-and collision, the quest director, NPC behaviour, cloud sync merging, the AI generator client and local storage.
+This runs 116 unit tests: progression, the adventure validator, quests, rewards, achievements, world layout
+and collision, the quest director, NPC behaviour, cloud sync merging, the AI generator client, local storage,
+recommendations, match snapshots, movement smoothing and the tutor client.
 
 ```bash
 npm run build
@@ -131,7 +144,7 @@ You only need the `playwright install` step once, on a new computer.
 npm run e2e
 ```
 
-This runs 15 end-to-end tests. They play the real game in Chromium with a mocked Supabase:
+This runs 25 end-to-end tests. They play the real game in Chromium with a mocked Supabase:
 
 - boot and the draw-call budget
 - hero selection and profile sync
@@ -147,8 +160,12 @@ This runs 15 end-to-end tests. They play the real game in Chromium with a mocked
 - all panels and the quality setting
 - offline play
 - saving across reloads
+- learning modes, typed answers, pausing and resuming a mission, New game, reset
 
 Screenshots go to `e2e/screenshots/`. To run one test by name, use `node e2e/run.mjs "AI creator"`.
+
+`npm run e2e:together` runs 12 more tests with two browsers, a local PostgreSQL and the real tutor function (only the AI
+answers are scripted). [TESTING.md](../Documentation/TESTING.md) lists what it needs.
 
 A separate **live test** plays against the real Supabase project with no mocks. It creates one guest
 account, plays a mission that the server scores, and checks that the server totals match the game.
@@ -271,16 +288,19 @@ through the world from preset viewpoints. Open `tools/char.html` to preview the 
 **Verified in this environment:**
 
 - type checking and the production build
-- 54/54 unit tests
-- 15/15 end-to-end tests in Chromium with WebGL (software rendering), including a full playthrough of all 15
+- 116 unit tests
+- 25/25 end-to-end tests in Chromium with WebGL (software rendering), including a full playthrough of all 15
   missions and the touch controls on a phone-sized screen
-- **the live backend:** the real game against the real Supabase project. Guest sign-in works. The server scores
+- 12/12 two-player tests: tutor, friends, team mission, battle with a lost connection and a page reload, dashboard
+- **the live backend** (before Lumi, friends and matches were added)**:** the real game against the real Supabase project. Guest sign-in works. The server scores
   the mission and its XP and coins match the game exactly. The profile syncs. A real AI adventure was generated
   by Gemini through the Edge Function in 18 seconds and loaded into the world.
 - **the Android build:** `./gradlew assembleDebug` succeeds with Android SDK 36. The APK (6.8 MB,
   `app.knowverse.game`) is set to landscape and requires OpenGL ES 3. It contains the whole game.
 
 **Not verified yet:**
+
+- **Lumi, friends, matches and the dashboard on the live project**, with real AI answers and Supabase Realtime.
 
 - **`play-on-pc.bat` on Windows.** There is no Windows machine here, so the launcher has not been run on
   Windows. The `npm run play` command it calls was tested: it builds the game, serves it, and the game loads

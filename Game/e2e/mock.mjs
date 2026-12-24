@@ -33,7 +33,18 @@ export function createMock(opts = {}) {
     if (path === "/functions/v1/generate-adventure") return generator(body, json);
     return json(404, { message: "not mocked: " + path });
   }
-  return { calls, state, handle };
+  /** Realtime stand-in: channels join and heartbeats are answered; nothing is ever pushed. */
+  function handleSocket(ws) {
+    ws.onMessage((raw) => {
+      let m;
+      try { m = JSON.parse(String(raw)); } catch { return; }
+      const [joinRef, ref, topic, event] = Array.isArray(m) ? m : [m.join_ref, m.ref, m.topic, m.event];
+      if (!["phx_join", "heartbeat", "phx_leave", "access_token"].includes(event)) return;
+      const payload = { status: "ok", response: {} };
+      ws.send(JSON.stringify(Array.isArray(m) ? [joinRef, ref, topic, "phx_reply", payload] : { join_ref: joinRef, ref, topic, event: "phx_reply", payload }));
+    });
+  }
+  return { calls, state, handle, handleSocket };
 }
 
 /** A fake generate-adventure function that follows the real protocol (start → level × n → finalize). */
